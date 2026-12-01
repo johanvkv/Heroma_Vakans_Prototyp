@@ -12273,6 +12273,8 @@ input.schema-sub-checkbox:checked::after {
   background: #f7f6f9;
 }
 .schema-kanban-board.schema-kanban-needs-hidden { grid-template-columns: 42px repeat(5, minmax(225px, 1fr)); }
+.schema-kanban-board.schema-kanban-booked-hidden { grid-template-columns: repeat(5, minmax(225px, 1fr)) 42px; }
+.schema-kanban-board.schema-kanban-needs-hidden.schema-kanban-booked-hidden { grid-template-columns: 42px repeat(4, minmax(225px, 1fr)) 42px; }
 .schema-kanban-column {
   display: flex;
   min-width: 0;
@@ -12308,6 +12310,8 @@ input.schema-sub-checkbox:checked::after {
 .schema-kanban-collapsed-needs { display: flex; min-height: 360px; flex-direction: column; align-items: center; gap: 13px; padding: 13px 5px; border: 1px solid #e2dfe8; border-radius: 4px; background: #f5f0e7; color: #685a43; cursor: pointer; }
 .schema-kanban-collapsed-needs > span { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 12px; font-weight: 700; }
 .schema-kanban-collapsed-needs b { display: inline-flex; width: 21px; height: 21px; align-items: center; justify-content: center; border-radius: 50%; background: #e5dac5; font-size: 11px; }
+.schema-kanban-collapsed-booked { background: #eef5ef; color: #37694a; }
+.schema-kanban-collapsed-booked b { background: #d8eadc; }
 .schema-kanban-card { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid #e0dce6; border-left: 4px solid #715caf; border-radius: 3px; background: #fff; box-shadow: 0 1px 2px rgba(35, 27, 47, .05); cursor: grab; }
 .schema-kanban-card:active { cursor: grabbing; }
 .schema-kanban-need { border-left-color: #c69744; }
@@ -12331,9 +12335,11 @@ input.schema-sub-checkbox:checked::after {
 @media (max-width: 760px) {
   .schema-orders-page-view .schema-orders-kanban { max-height: none; min-height: 70vh; }
   .schema-kanban-board,
-  .schema-kanban-board.schema-kanban-needs-hidden { grid-template-columns: repeat(6, minmax(240px, 1fr)); }
-  .schema-kanban-board.schema-kanban-needs-hidden .schema-kanban-collapsed-needs { min-height: 44px; flex-direction: row; justify-content: center; }
-  .schema-kanban-board.schema-kanban-needs-hidden .schema-kanban-collapsed-needs > span { writing-mode: initial; transform: none; }
+  .schema-kanban-board.schema-kanban-needs-hidden,
+  .schema-kanban-board.schema-kanban-booked-hidden,
+  .schema-kanban-board.schema-kanban-needs-hidden.schema-kanban-booked-hidden { grid-template-columns: repeat(6, minmax(240px, 1fr)); }
+  .schema-kanban-board .schema-kanban-collapsed-needs { min-height: 44px; flex-direction: row; justify-content: center; }
+  .schema-kanban-board .schema-kanban-collapsed-needs > span { writing-mode: initial; transform: none; }
 }
 
 /* Compact filters and need cards in the test-copy order board. */
@@ -13318,8 +13324,35 @@ input.schema-sub-checkbox:checked::after {
   max-width: none;
 }
 .schema-page-hospital .schema-resource-needs-filters + .schema-resource-needs-drop-hint { margin-top: 8px; }
+.schema-page-hospital .schema-care-needs-filters { display: flex; align-items: flex-end; gap: 12px; }
+.schema-page-hospital .schema-care-needs-filters .schema-kanban-org-filter { flex: 0 1 270px; margin-right: auto; }
+.schema-page-hospital .schema-care-needs-filters .schema-kanban-time-window-filter { flex: 0 1 190px; }
+.schema-page-hospital .schema-care-needs-filters .schema-kanban-urgency-filter { flex: 0 1 170px; }
+.schema-resource-needs-list .schema-orders-table th { white-space: normal; }
+.schema-resource-needs-list .schema-orders-table td { white-space: normal; }
+.schema-need-date-heading .schema-resource-need-checkbox { margin-right: 7px; vertical-align: middle; }
+.schema-need-date-content { display: flex; align-items: flex-start; gap: 8px; }
+.schema-need-date-content > div { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.schema-need-date-content time { color: #393346; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.schema-need-date-content strong { color: #5a4a72; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.schema-need-activity-cell > strong, .schema-need-person-cell > strong { display: block; font-size: 12px; }
+.schema-need-activity-cell > span, .schema-need-activity-cell > small, .schema-need-person-cell > span { display: block; margin-top: 3px; color: #706a7b; font-size: 11px; line-height: 1.25; }
+.schema-resource-needs-list .schema-resource-need-status-cell { position: relative; }
+.schema-resource-needs-list .schema-resource-need-status-cell .schema-new-message-indicator-resource { right: 6px; }
+.schema-resource-needs-list .schema-resource-need-status-cell .schema-context-kebab-cell { top: auto; bottom: 2px; transform: none; }
+.schema-resource-needs-context-menu { position: fixed; z-index: 3000; min-width: 190px; padding: 5px; border: 1px solid #ded9e8; border-radius: 7px; background: #fff; box-shadow: 0 8px 26px rgba(39, 32, 57, .2); }
+.schema-resource-needs-context-menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border: 0; border-radius: 4px; background: transparent; color: #342d42; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.schema-resource-needs-context-menu button:hover, .schema-resource-needs-context-menu button:focus-visible { background: #f0ebfb; outline: none; }
+.schema-resource-needs-context-menu button i { width: 16px; color: #684ab3; text-align: center; }
+.schema-need-comment-dialog ul { max-height: 120px; overflow: auto; margin: 0 0 12px; padding-left: 18px; color: #5e566d; font-size: 12px; }
+.schema-need-comment-dialog label { display: flex; flex-direction: column; gap: 6px; color: #4a405c; font-size: 12px; font-weight: 700; }
+.schema-need-comment-dialog textarea { box-sizing: border-box; width: 100%; padding: 9px 10px; border: 1px solid #d6cee0; border-radius: 6px; color: #30293b; font: inherit; font-size: 13px; resize: vertical; }
 @media (max-width: 600px) {
   .schema-page-hospital .schema-resource-needs-filters { grid-template-columns: minmax(0, 1fr); }
+  .schema-page-hospital .schema-care-needs-filters { flex-wrap: wrap; }
+  .schema-page-hospital .schema-care-needs-filters .schema-kanban-org-filter { flex-basis: 100%; }
+  .schema-page-hospital .schema-care-needs-filters .schema-kanban-time-window-filter,
+  .schema-page-hospital .schema-care-needs-filters .schema-kanban-urgency-filter { flex: 1 1 140px; }
 }
 
 /* Keep every candidate time mark at the same 21px visual height. */
@@ -13406,17 +13439,21 @@ input.schema-sub-checkbox:checked::after {
 .schema-new-message-indicator { position: absolute; z-index: 31; box-sizing: border-box; display: inline-flex; width: 20px; height: 18px; align-items: center; justify-content: center; margin: 0; border-radius: 10px 10px 10px 3px; color: #fff; background: #d63545; box-shadow: 0 1px 3px rgba(65, 20, 27, .3); font-size: 10px; line-height: 1; pointer-events: none; }
 .schema-new-message-indicator::after { position: absolute; bottom: -3px; left: 3px; width: 0; height: 0; border-top: 4px solid #d63545; border-right: 5px solid transparent; content: ''; }
 .schema-new-message-indicator i { font-size: 9px; }
+.schema-message-indicator.is-read { background: #738095; box-shadow: 0 1px 3px rgba(37, 45, 59, .2); }
+.schema-message-indicator.is-read::after { border-top-color: #738095; }
 .schema-new-message-indicator-cell { top: 5px; right: 25px; }
 .schema-new-message-indicator-person { top: 2px; right: 2px; }
 .schema-new-message-indicator-candidate { top: 3px; right: 1px; }
 .schema-new-message-indicator-order,
 .schema-new-message-indicator-resource { top: 5px; right: 6px; }
+.schema-resource-need-pass-cell .schema-new-message-indicator-resource { right: 28px; }
 .schema-new-message-indicator-card { top: 5px; right: 7px; }
 .schema-day-cell,
 .schema-activity-timeline-cell,
 .schema-remaining-pass-cell { position: relative; }
 .schema-order-status-cell { position: relative; }
 .schema-order-status-cell.has-unread-message { padding-right: 30px !important; }
+.schema-order-message-cell { position: relative; padding-right: 29px !important; }
 .schema-employee-name.has-unread-message { position: relative; box-sizing: border-box; padding-right: 26px; }
 .schema-resource-need-type-cell { position: relative; }
 .schema-resource-need-type-cell.has-unread-message { padding-right: 24px !important; }
@@ -13424,6 +13461,7 @@ input.schema-sub-checkbox:checked::after {
 .schema-kanban-card { position: relative; }
 .schema-kanban-card-topline { position: relative; }
 .schema-kanban-card-topline.has-unread-message { padding-right: 30px; }
+.schema-kanban-card-topline.has-message { padding-right: 30px; }
 .schema-remaining-pass-cell { position: relative; }
 .schema-sub-context-kebab { margin-left: auto; }
 .schema-sub-row:hover .schema-sub-context-kebab { opacity: 1; }

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { useRole } from './RoleContext';
 
 /**
@@ -9,7 +9,8 @@ import { useRole } from './RoleContext';
  */
 export const RoleSelector: React.FC = () => {
   const navigate = useNavigate();
-  const { roles, selectedRoleId, selectedRole, setSelectedRoleId, selectedOrganisation, setSelectedOrganisation } = useRole();
+  const location = useLocation();
+  const { roles, selectedRoleId, selectedRole, setSelectedRoleId, selectedOrganisation, setSelectedOrganisation, carePersonas, selectedCarePersona, setSelectedCarePersonaId } = useRole();
   const [isOpen, setIsOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
@@ -24,6 +25,25 @@ export const RoleSelector: React.FC = () => {
     }
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
+
+  if (location.pathname.startsWith('/vikariehantering/schema')) {
+    return (
+      <div className="employee-actions-menu-wrapper care-persona-switcher" ref={wrapperRef}>
+        <button type="button" className="nav-btn care-persona-trigger" onClick={() => setIsOpen(!isOpen)} aria-haspopup="menu" aria-expanded={isOpen} aria-label="Byt testperson och behörighet">
+          <i className="fa-solid fa-user-shield" aria-hidden="true" />
+          <span>Agera som: {selectedCarePersona.name}</span>
+          <i className="fa-solid fa-chevron-down small" aria-hidden="true" />
+        </button>
+        {isOpen && <div className="employee-actions-flyout care-persona-flyout" role="menu" aria-label="Välj testperson">
+          <div className="role-selector-organisation-heading">Testperson och behörighet</div>
+          {carePersonas.map(persona => <button key={persona.id} type="button" className="employee-actions-item care-persona-item" role="menuitemradio" aria-checked={persona.id === selectedCarePersona.id} onClick={() => { setSelectedCarePersonaId(persona.id); setIsOpen(false); }}>
+            <i className={`fa-solid fa-check me-2${persona.id === selectedCarePersona.id ? '' : ' invisible'}`} aria-hidden="true" />
+            <span><strong>{persona.name}</strong><small>{persona.title} · {persona.scopeLabel}</small></span>
+          </button>)}
+        </div>}
+      </div>
+    );
+  }
 
   return (
     <div className="employee-actions-menu-wrapper" ref={wrapperRef}>

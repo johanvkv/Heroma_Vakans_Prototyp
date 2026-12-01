@@ -1,0 +1,71 @@
+.care-persona-trigger { gap: 7px; }
+.care-persona-flyout { width: min(390px, 94vw); max-height: min(68vh, 550px); overflow: auto; }
+.care-persona-item { align-items: flex-start; text-align: left; }
+.care-persona-item span { display: flex; flex-direction: column; }
+.care-persona-item strong { color: #2e2638; font-size: 12px; }
+.care-persona-item small { margin-top: 2px; color: #7c7483; font-size: 11px; line-height: 1.3; }
+.care-employee-header-sort { display: flex; min-width: 0; align-items: center; gap: 7px; }
+.care-employee-header-sort > span { flex: 0 0 auto; }
+.care-employee-header-sort select { box-sizing: border-box; flex: 1 1 auto; min-width: 0; height: 27px; padding: 2px 6px; border: 1px solid #bfb6ce; border-radius: 5px; background: #fff; color: #383041; font: inherit; font-size: 11px; cursor: pointer; }
+.care-employee-header-sort select:focus-visible { outline: 2px solid #7958b6; outline-offset: 1px; }
+.schema-care-employee-unit { display: block; max-width: 100%; margin-top: 2px; overflow: hidden; color: #647083; font-size: 10px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+.care-orders-kanban .schema-kanban-card-topline { align-items: flex-start; }
+.care-orders-kanban .schema-kanban-person { flex: 1 1 auto; min-width: 0; overflow: visible; color: #282130; font-size: 12px; line-height: 1.25; text-overflow: clip; white-space: normal; }
+.care-orders-kanban .schema-kanban-need-info > .schema-kanban-subtitle { font-size: 11px; font-weight: 600; }
+.care-orders-kanban .schema-kanban-meta > span:first-child { font-size: 10.5px; font-weight: 600; }
+.care-orders-kanban .schema-kanban-need-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 2px 0 7px; color: #695b79; font-size: 11px; }
+.care-orders-kanban .schema-kanban-need-selection button { padding: 4px 6px; border: 1px solid #d5cae3; border-radius: 4px; background: #fff; color: #5b4080; font: inherit; font-size: 10px; cursor: pointer; }
+.care-orders-kanban .schema-kanban-need-selection .schema-kanban-select-needs { margin-right: auto; }
+.care-orders-kanban .schema-kanban-need-selection button:hover { background: #f3edfb; }
+.care-orders-kanban .schema-kanban-need-checkbox { flex: 0 0 14px; width: 14px; height: 14px; margin: 0 3px 0 0; accent-color: #684ab3; cursor: pointer; }
+.care-orders-kanban .schema-kanban-need-selected { border-color: #9264c2; background: #f8f3fe; }
+.schema-create-vacancy-button { display: inline-flex; flex: 0 0 24px; width: 24px; height: 24px; align-items: center; justify-content: center; padding: 0; border: 1.5px solid #6c4eb6; border-radius: 50%; background: #fff; color: #6042a9; cursor: pointer; }
+.schema-create-vacancy-button:hover, .schema-create-vacancy-button:focus-visible { background: #eee8fb; outline: 2px solid #a48ad6; outline-offset: 2px; }
+.schema-create-vacancy-button i { font-size: 11px; }
+.schema-create-vacancy-basics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.schema-create-vacancy-basics label, .schema-create-vacancy-activity label { display: flex; min-width: 0; flex-direction: column; gap: 4px; color: #55486a; font-size: 11px; font-weight: 700; }
+.schema-create-vacancy-basics select, .schema-create-vacancy-basics input, .schema-create-vacancy-activity select, .schema-create-vacancy-activity input { box-sizing: border-box; width: 100%; min-width: 0; height: 34px; padding: 5px 7px; border: 1px solid #d8d0e4; border-radius: 5px; background: #fff; color: #322c3e; font: inherit; font-size: 12px; }
+.schema-create-vacancy-time-hint { margin: 8px 0 0; color: #746a82; font-size: 11px; }
+.schema-create-vacancy-activities-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 8px; }
+.schema-create-vacancy-activities-heading h3 { margin: 0; font-size: 14px; }
+.schema-create-vacancy-activities-heading button { padding: 6px 9px; font-size: 11px; }
+.schema-create-vacancy-activities { display: grid; gap: 8px; }
+.schema-create-vacancy-activity { display: grid; grid-template-columns: minmax(115px, 1.3fr) minmax(120px, 1.3fr) minmax(75px, .7fr) minmax(75px, .7fr) 30px; align-items: end; gap: 7px; padding: 9px; border: 1px solid #e8e1ee; border-radius: 6px; background: #faf8fd; }
+.schema-create-vacancy-remove-activity { width: 30px; height: 34px; border: 0; background: transparent; color: #8d5a6c; cursor: pointer; }
+.schema-create-vacancy-remove-activity:hover { color: #a42e4c; }
+.schema-create-vacancy-error { margin: 10px 0 0; color: #a42e4c; font-size: 12px; }
+@media (max-width: 650px) { .schema-create-vacancy-basics { grid-template-columns: repeat(2, minmax(0, 1fr)); }.schema-create-vacancy-activity { grid-template-columns: repeat(2, minmax(0, 1fr)); }.schema-create-vacancy-remove-activity { justify-self: end; } }
+
+:is([data-feedback-dialog-type="create-vacancy"], [data-feedback-dialog-type="order-detail"], [data-feedback-dialog-type="resource-need-detail"], [data-feedback-dialog-type="pass-detail"]) .case-activity-order-details:has(.care-staffing-details) { width: 430px; flex-basis: 430px; }
+.care-staffing-details .schema-create-vacancy-basics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.care-staffing-details .schema-create-vacancy-activities-heading { margin: 0 0 8px; }
+.care-staffing-details .schema-create-vacancy-activity { grid-template-columns: repeat(2, minmax(0, 1fr)) 30px; }
+.care-staffing-details .schema-create-vacancy-activity label:first-child { grid-column: 1 / span 2; }
+.care-staffing-details .schema-create-vacancy-remove-activity { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
+.care-staffing-review button { padding: 5px 8px; font-size: 11px; }
+.care-staffing-review { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; padding: 9px; border: 1px solid #e8c879; border-radius: 6px; background: #fff7e4; color: #79550e; font-size: 11px; }
+.care-staffing-unsaved { margin: 8px 0 0; color: #79550e; font-size: 11px; }
+.care-staffing-absence-summary { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #eee8f2; color: #51465e; font-size: 11px; }
+.schema-person-detail-link { padding: 0; border: 0; background: transparent; color: #5d3d9d; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.schema-person-detail-link:hover, .schema-person-detail-link:focus-visible { color: #3e2672; }
+.care-staffing-details .schema-dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.case-activity-action-buttons > button:disabled { opacity: .5; cursor: not-allowed; }
+.schema-page-hospital .schema-resource-needs-list .schema-need-date-content { gap: 5px; }
+.schema-page-hospital .schema-resource-needs-list .schema-need-date-content strong { font-size: 11px; }
+.schema-page-hospital .schema-resource-needs-list .schema-orders-table td.schema-need-activity-cell .schema-resource-need-activities { display: flex; flex-wrap: wrap; gap: 3px; margin: 0; }
+.schema-page-hospital .schema-resource-needs-list .schema-orders-table td.schema-need-activity-cell .schema-resource-need-activity { display: inline-flex; margin: 0; color: #fff; font-size: 8px; }
+.schema-resource-needs-bulk-actions { flex-wrap: wrap; }
+.schema-resource-needs-bulk-actions .schema-bulk-series-button { flex: 0 0 auto; white-space: nowrap; }
+@media (max-width: 700px) {
+  :is([data-feedback-dialog-type="create-vacancy"], [data-feedback-dialog-type="order-detail"], [data-feedback-dialog-type="resource-need-detail"], [data-feedback-dialog-type="pass-detail"]) .case-activity-order-details:has(.care-staffing-details) { width: auto; flex-basis: auto; max-height: 55%; }
+}
+.schema-page-hospital .schema-schedule-toolbar-controls:has(.schema-series-selection-actions) { flex: 1 1 auto; flex-wrap: wrap; }
+.schema-series-selection-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; color: #493563; font-size: 11px; }
+.schema-series-selection-actions button { padding: 5px 8px; font-size: 11px; }
+.schema-table td.schema-series-pass-selected { box-shadow: inset 0 0 0 3px #7847ad; background: #eee2fa !important; }
+.schema-pass-series-dialog > p { margin: 0 0 10px; }
+.schema-pass-series-items { max-height: 225px; overflow: auto; border: 1px solid #e5ddec; border-radius: 6px; }
+.schema-pass-series-items > div { display: grid; grid-template-columns: 115px 105px 1fr; gap: 10px; padding: 7px 10px; font-size: 12px; border-bottom: 1px solid #f0ebf4; }
+.schema-pass-series-items > div:last-child { border-bottom: 0; }
+.schema-pass-series-items small { color: #73667e; font-size: 11px; }
+.schema-pass-series-message { color: #714c14; font-size: 12px; }

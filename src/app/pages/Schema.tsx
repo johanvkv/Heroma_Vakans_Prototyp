@@ -17,6 +17,7 @@ import ContextMenu from 'devextreme-react/context-menu';
 import { useNavigate } from 'react-router';
 import { persons, getActiveEmployment, fullName } from '../../data';
 import { PRESCHOOL_SUBSTITUTE_PROFILES, SUBSTITUTE_ROSTER } from '../../data/substituteRoster';
+import { CARE_PEOPLE, CARE_REGIONS, CARE_SERVICE_LABELS, CARE_UNIT_BY_ID, CARE_UNITS, canSeeCareUnit, type CareService, type CareRegion, type CareUnit } from '../../data/careOrganisation';
 import { CaseActivityModal } from '../components/CaseActivityModal';
 import { VikariehanteringViewSwitcher, type VikariehanteringView } from '../components/VikariehanteringViewSwitcher';
 import { useOptionalAutomation } from '../components/AutomationContext';
@@ -89,18 +90,23 @@ interface Shift            { type: ShiftType; start: string; end: string; }
 interface EmployeeGroup    { id: string; label: string; category: 'team'|'role'|'department'|'functional'; }
 interface OrganisationGroup { id: string; label: string; kind: 'clinic'|'department'|'team'|'activity'; personIds: string[]; parentId?: string; depth?: number; }
 type ResourceBoardOrgLevel = 'education' | 'rectorate' | 'preschool' | 'team' | 'department' | 'organisation';
-interface ResourceBoardOrgOption { id: string; label: string; level: ResourceBoardOrgLevel; personIds: string[]; }
+interface ResourceBoardOrgOption { id: string; label: string; level: ResourceBoardOrgLevel; personIds: string[]; unitIds?: string[]; }
 type ResourceNeedTimeWindow = 'all' | 'today' | 'this-week' | 'after-this-week';
+type CareEmployeeSortMode = 'unit-role' | 'day-pass' | 'name' | 'absence';
 interface ViewColumn       { date: Date; header: string; subHeader?: string; isWeekend?: boolean; }
 interface ShiftFill        { personId: string; dateStr: string; fillType: 'substitute'|'extra'; person: { name: string; role: string }; substituteId?: string; shift?: Shift; }
-interface ScheduleEmployee { id: string; name: string; role: string; organisation: string; department: string; team?: string; teamId?: string; fmgGroup: string; }
+interface ScheduleEmployee { id: string; name: string; role: string; organisation: string; department: string; team?: string; teamId?: string; fmgGroup: string; unitId?: string; service?: CareService; region?: CareRegion; }
 interface ResourceOrder {
   id: string;
   personId: string;
+  unitId?: string;
   personName: string;
   role: string;
   dateStr: string;
   shift: Shift;
+  activities?: ScheduleActivity[];
+  assignmentNeedsReview?: boolean;
+  assignmentOriginalDateStr?: string;
   resourceType: 'vikarie' | 'extrapass';
   status: ResourceOrderStatus;
   orderedBy: string;
@@ -112,11 +118,15 @@ type ResourceNeedStatus = 'Öppet' | 'Tillsatt' | 'Borttaget';
 interface ResourceNeed {
   id: string;
   personId: string;
+  unitId?: string;
   personName: string;
   role: string;
   dateStr: string;
+  sourceDateStr?: string;
   shift: Shift;
   activities?: ScheduleActivity[];
+  assignmentNeedsReview?: boolean;
+  assignmentOriginalDateStr?: string;
   reason?: AbsenceReason;
   source: 'frånvaro' | 'pass' | 'vakans';
   status: ResourceNeedStatus;
@@ -125,6 +135,17 @@ interface ResourceNeed {
   handledBy: string;
   assignedSubstituteId?: string;
   assignedSubstituteName?: string;
+}
+interface PassSeriesTarget {
+  personId: string;
+  personName: string;
+  role: string;
+  unitId: string;
+  dateStr: string;
+  shift: Shift;
+  needId?: string;
+  source: ResourceNeed['source'];
+  reason?: AbsenceReason;
 }
 type ResourceOrderStatus = 'Beställd' | 'Under behandling' | 'Förfrågan skickad' | 'Besvarad' | 'Tillsatt' | 'Avbruten';
 function resourceNeedLabel(source: ResourceNeed['source'] | undefined): string {
@@ -266,7 +287,7 @@ type KanbanOrderContextAction =
   | (Omit<OrderContextAction, 'id'> & { id: 'register-responses' })
   | (Omit<OrderContextAction, 'id'> & { id: 'choose-substitute' })
   | (Omit<OrderContextAction, 'id'> & { id: 'take-back' });
-type ResourceNeedActionId = 'open' | 'remove' | 'assign' | 'assign-direct' | 'order' | 'find-substitute';
+type ResourceNeedActionId = 'open' | 'comment' | 'remove' | 'assign' | 'assign-direct' | 'order' | 'find-substitute';
 interface ResourceNeedAction { id: ResourceNeedActionId; text: string; icon: string; }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -363,6 +384,18 @@ function NewMessageIndicator({ className = '' }: { className?: string }) {
   </span>;
 }
 
+function isConversationMessage(activity: Pick<CaseActivity, 'type' | 'author'>): boolean {
+  return activity.type === 'message' && activity.author !== 'Systemet';
+}
+
+function MessageIndicator({ hasMessages, unread, className = '' }: { hasMessages: boolean; unread: boolean; className?: string }) {
+  if (!hasMessages) return null;
+  const label = unread ? 'Nytt meddelande' : 'Meddelanden i händelseloggen';
+  return <span className={`schema-new-message-indicator schema-message-indicator ${unread ? 'is-unread' : 'is-read'} ${className}`.trim()} role="img" aria-label={label} title={label}>
+    <i className="fa-solid fa-comment" aria-hidden="true" />
+  </span>;
+}
+
 function SubstituteDetailLink({ name, substituteId, dateStr, onOpen }: {
   name: string;
   substituteId?: string;
@@ -380,7 +413,7 @@ function SubstituteDetailLink({ name, substituteId, dateStr, onOpen }: {
   >{name}</button>;
 }
 
-function getContextActions(type: ContextTargetType, resourceNeedMode = false, isAssigned = false, isRemainingPass = false): ContextAction[] {
+function getContextActions(type: ContextTargetType, resourceNeedMode = false, isAssigned = false, isRemainingPass = false, careMode = false): ContextAction[] {
   const directAssignment = resourceNeedMode && !isAssigned
     ? [{ id: 'assign-direct' as const, text: 'Tillsätt direkt', icon: 'robot', beginGroup: true }]
     : [];
@@ -388,7 +421,7 @@ function getContextActions(type: ContextTargetType, resourceNeedMode = false, is
     return [
       { id: 'primary', text: 'Hitta vikarie', icon: 'user' },
       { id: 'find-substitute', text: 'Hitta ersättare', icon: 'user-magnifying-glass' },
-      { id: 'order-resource', text: 'Bemanna', icon: 'cart-shopping' },
+      { id: 'order-resource', text: careMode ? 'Beställ' : 'Bemanna', icon: 'cart-shopping' },
       ...directAssignment,
       { id: 'show-details', text: 'Visa passdetaljer', icon: 'circle-info', beginGroup: true },
     ];
@@ -396,9 +429,9 @@ function getContextActions(type: ContextTargetType, resourceNeedMode = false, is
   if (type === 'absence') {
     return [
       { id: 'find-substitute', text: 'Hitta ersättare', icon: 'user' },
-      { id: 'order-resource', text: 'Bemanna', icon: 'cart-shopping' },
+      { id: 'order-resource', text: careMode ? 'Beställ' : 'Bemanna', icon: 'cart-shopping' },
       ...directAssignment,
-      { id: 'make-vacancy', text: resourceNeedMode ? 'Skapa resursbehov' : 'Gör till vakans', icon: 'user-clock' },
+      { id: 'make-vacancy', text: careMode ? 'Skapa vakans' : resourceNeedMode ? 'Skapa resursbehov' : 'Gör till vakans', icon: 'user-clock' },
       { id: 'show-details', text: 'Visa frånvarodetaljer', icon: 'circle-info', beginGroup: true },
     ];
   }
@@ -406,10 +439,10 @@ function getContextActions(type: ContextTargetType, resourceNeedMode = false, is
     { id: 'find-substitute', text: 'Hitta ersättare', icon: 'user' },
     {
       id: 'primary',
-      text: resourceNeedMode ? 'Skapa resursbehov' : type === 'vacant' ? 'Hitta vikarie' : 'Boka extrapass',
+      text: careMode ? 'Skapa vakans' : resourceNeedMode ? 'Skapa resursbehov' : type === 'vacant' ? 'Hitta vikarie' : 'Boka extrapass',
       icon: type === 'vacant' ? 'user' : 'plus',
     },
-    { id: 'order-resource', text: 'Bemanna', icon: 'cart-shopping' },
+    { id: 'order-resource', text: careMode ? 'Beställ' : 'Bemanna', icon: 'cart-shopping' },
     ...directAssignment,
     { id: 'create-absence', text: 'Skapa frånvaro', icon: 'calendar-xmark' },
     { id: 'show-details', text: 'Visa passdetaljer', icon: 'circle-info', beginGroup: true },
@@ -806,6 +839,210 @@ const HOSPITAL_ORGANISATION = {
   teams: ['Team 1', 'Team 2'],
 };
 
+const CARE_ORGANISATION_ID = 'omsorgsforvaltningen';
+const CARE_ALL_GROUP_ID = 'care:all';
+const CARE_PERSON_BY_ID = new Map(CARE_PEOPLE.map(person => [person.id, person]));
+const CARE_STAFF_BY_UNIT = new Map(CARE_UNITS.map(unit => [unit.id, CARE_PEOPLE.filter(person => person.unitId === unit.id && !person.poolKind)]));
+const CARE_STAFF_POSITION = new Map([...CARE_STAFF_BY_UNIT].flatMap(([unitId, people]) => people.map((person, index) => [person.id, { unitId, index }] as const)));
+function careItemUnitId(item: { personId: string; unitId?: string }): string | undefined {
+  return item.unitId ?? CARE_STAFF_POSITION.get(item.personId)?.unitId;
+}
+function organisationIncludesItem(option: ResourceBoardOrgOption, item: { personId: string; unitId?: string }): boolean {
+  return option.personIds.includes(item.personId) || Boolean(item.unitId && option.unitIds?.includes(item.unitId));
+}
+const CARE_REGION_LABELS = new Map(CARE_REGIONS.map(region => [region.id, region.label]));
+const CARE_SUBSTITUTE_CANDIDATES: SubstituteCandidate[] = CARE_PEOPLE.filter(person => person.poolKind).map(person => ({
+  id: person.id,
+  name: person.name,
+  role: person.role,
+  category: person.poolKind === 'fixed' ? 'Fastanställd pool' : person.poolKind === 'retired' ? 'Pensionär' : 'Timanställd',
+  costLevel: person.poolKind === 'fixed' ? 'Kostnadsnivå 1' : 'Kostnadsnivå 2',
+  employmentType: person.poolKind === 'fixed' ? 'fastanställd' : 'timanställd',
+}));
+function careInvitesForRole(role: string, replied = false): ResourceOrderInvite[] {
+  return CARE_SUBSTITUTE_CANDIDATES.filter(candidate => candidate.role === role).slice(0, 3).map((candidate, index) => ({
+    substituteId: candidate.id, name: candidate.name, role: candidate.role,
+    response: replied ? (index === 0 ? 'Tillgänglig' : index === 1 ? 'Kan inte' : 'Avvaktar') : 'Avvaktar',
+  }));
+}
+function getCareScheduleShift(personId: string, date: Date): Shift | null {
+  const position = CARE_STAFF_POSITION.get(personId);
+  const unit = position ? CARE_UNIT_BY_ID.get(position.unitId) : undefined;
+  if (!unit || !position) return null;
+  const staffing = isWknd(date) ? unit.weekend : unit.weekday;
+  const staffCount = CARE_STAFF_BY_UNIT.get(unit.id)?.length ?? 0;
+  if (!staffCount) return null;
+  const rotated = (position.index + Math.floor(date.getTime() / 86400000) * 7) % staffCount;
+  const type: ShiftType | null = rotated < staffing.day ? 'day'
+    : rotated < staffing.day + staffing.evening ? 'evening'
+    : rotated < staffing.day + staffing.evening + staffing.night ? 'night' : null;
+  return type ? { type, ...SHIFT_DEFS[type] } : null;
+}
+
+function careSeedHash(value: string): number {
+  let hash = 2166136261;
+  for (const character of value) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
+  return hash >>> 0;
+}
+
+function careWorkplace(personId: string, unitId?: string): string {
+  return CARE_UNIT_BY_ID.get(unitId ?? CARE_STAFF_POSITION.get(personId)?.unitId ?? '')?.name ?? 'Omsorgsenhet';
+}
+
+function seriesShiftBounds(dateStr: string, shift: Shift): { start: number; end: number } {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const dayStart = Date.UTC(year, month - 1, day) / 60000;
+  const start = dayStart + timeMinutes(shift.start);
+  let end = dayStart + timeMinutes(shift.end);
+  if (end <= start) end += 1440;
+  return { start, end };
+}
+
+function seriesTargetsFromNeeds(needs: ResourceNeed[]): PassSeriesTarget[] {
+  return needs.map(need => ({
+    personId: need.personId, personName: need.personName, role: need.role,
+    unitId: careItemUnitId(need) ?? '',
+    dateStr: need.dateStr, shift: need.shift, needId: need.id,
+    source: need.source, reason: need.reason,
+  })).sort((a, b) => a.dateStr.localeCompare(b.dateStr) || a.shift.start.localeCompare(b.shift.start));
+}
+
+function nearbySeriesNeeds(seed: ResourceNeed, needs: ResourceNeed[]): ResourceNeed[] {
+  const unitId = CARE_STAFF_POSITION.get(seed.personId)?.unitId;
+  const day = (dateStr: string) => seriesShiftBounds(dateStr, seed.shift).start / 1440;
+  const samePerson = needs.filter(need => need.status === 'Öppet' && !need.workflowStatus
+    && need.personId === seed.personId && need.role === seed.role
+    && careItemUnitId(need) === unitId)
+    .sort((a, b) => a.dateStr.localeCompare(b.dateStr) || a.shift.start.localeCompare(b.shift.start));
+  const selected = [seed];
+  for (const direction of [-1, 1]) {
+    let last = seed;
+    for (const need of direction < 0 ? [...samePerson].reverse() : samePerson) {
+      if (direction < 0 ? need.dateStr >= last.dateStr : need.dateStr <= last.dateStr) continue;
+      if (Math.abs(day(need.dateStr) - day(last.dateStr)) > 3) continue;
+      selected.push(need);
+      last = need;
+    }
+  }
+  return selected.sort((a, b) => a.dateStr.localeCompare(b.dateStr) || a.shift.start.localeCompare(b.shift.start));
+}
+
+interface CareSeedAbsence { personId: string; dateStr: string; shift: Shift; reason: AbsenceReason; }
+
+// SKR:s personalstatistik för 2025: sjukfrånvaro på minst 30 dagar var 6,5 %
+// för undersköterskor, 5,2 % för vårdbiträden och 4,2 % för sjuksköterskor.
+// Vi lägger till korta sjukperioder och ett fåtal VAB/semester för prototypen.
+function careLongAbsencePermille(role: string): number {
+  if (role === 'Undersköterska' || role === 'Skötare') return 65;
+  if (role === 'Vårdbiträde') return 52;
+  if (role === 'Sjuksköterska') return 42;
+  if (role === 'Stödassistent' || role === 'Stödpedagog') return 59;
+  if (role === 'Personlig assistent') return 55;
+  return 35;
+}
+
+function createCareSeedAbsences(): CareSeedAbsence[] {
+  const today = parseDate(TODAY_STR);
+  const entries = new Map<string, CareSeedAbsence>();
+  const staff = CARE_PEOPLE.filter(person => !person.poolKind);
+  const dates = Array.from({ length: 78 }, (_, index) => addDays(today, index - 7));
+  const longTermIds = new Set(staff.filter(person =>
+    careSeedHash(`${person.id}|long`) % 1000 < careLongAbsencePermille(person.role)).map(person => person.id));
+
+  staff.forEach(person => {
+    dates.forEach(date => {
+      const shift = getCareScheduleShift(person.id, date);
+      if (!shift) return;
+      const dateStr = toDateStr(date);
+      const threeDayPeriod = Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000 / 3);
+      const sick = longTermIds.has(person.id) || careSeedHash(`${person.id}|sick|${threeDayPeriod}`) % 1000 < 25;
+      const vab = !sick && careSeedHash(`${person.id}|vab|${threeDayPeriod}`) % 1000 < 8;
+      if (sick || vab) entries.set(`${person.id}|${dateStr}`, { personId: person.id, dateStr, shift, reason: sick ? 'Sjuk' : 'VAB' });
+    });
+  });
+
+  // Sammanhängande planerad ledighet i två framtida perioder, spridd över enheter.
+  CARE_UNITS.filter(unit => !unit.poolKind && !['ledning', 'bemanning'].includes(unit.service)).forEach((unit, unitIndex) => {
+    const people = CARE_STAFF_BY_UNIT.get(unit.id)?.filter(person => !longTermIds.has(person.id)) ?? [];
+    if (!people.length) return;
+    [0, 1].forEach(period => {
+      if (period === 1 && unitIndex % 2 !== 0) return;
+      const options = Array.from({ length: 8 }, (_, offset) => (period === 0 ? 21 : 46) + offset).flatMap(startOffset => {
+        const leaveDates = Array.from({ length: 6 }, (_, offset) => addDays(today, startOffset + offset));
+        return people.map(person => {
+          const shifts = leaveDates.map(date => getCareScheduleShift(person.id, date));
+          let consecutive = 0;
+          let longestRun = 0;
+          shifts.forEach(shift => { consecutive = shift ? consecutive + 1 : 0; longestRun = Math.max(longestRun, consecutive); });
+          return { person, leaveDates, shifts, longestRun };
+        });
+      });
+      const bestRun = Math.max(...options.map(option => option.longestRun));
+      const bestOptions = options.filter(option => option.longestRun === bestRun);
+      const selected = bestOptions[careSeedHash(`${unit.id}|person|${period}`) % bestOptions.length];
+      selected?.shifts.forEach((shift, offset) => {
+        if (!shift) return;
+        const dateStr = toDateStr(selected.leaveDates[offset]);
+        entries.set(`${selected.person.id}|${dateStr}`, { personId: selected.person.id, dateStr, shift, reason: 'Semester' });
+      });
+    });
+  });
+
+  return [...entries.values()];
+}
+
+const CARE_SEED_ABSENCES = createCareSeedAbsences();
+CARE_SEED_ABSENCES.forEach(({ personId, dateStr, shift, reason }) => {
+  const key = `${personId}|${dateStr}`;
+  RUNTIME_ABSENCE_SHIFTS[key] = shift;
+  RUNTIME_ABSENCE_REASONS[key] = reason;
+});
+
+function createCareAbsenceNeeds(): ResourceNeed[] {
+  const today = TODAY_STR;
+  return CARE_UNITS.filter(unit => !unit.poolKind && !['ledning', 'bemanning'].includes(unit.service))
+    .filter((_, index) => index % 3 === 0)
+    .flatMap(unit => {
+      const unitAbsences = CARE_SEED_ABSENCES.filter(entry => CARE_STAFF_POSITION.get(entry.personId)?.unitId === unit.id);
+      const near = unitAbsences.find(entry => entry.reason === 'Sjuk' && entry.dateStr >= today && entry.dateStr <= dateOffsetFromToday(6));
+      const planned = unitAbsences.find(entry => entry.reason === 'Semester' && entry.dateStr >= dateOffsetFromToday(18));
+      const episode = (first: CareSeedAbsence | undefined, maxDays: number) => first
+        ? unitAbsences.filter(entry => entry.personId === first.personId && entry.reason === first.reason
+          && entry.dateStr >= first.dateStr && entry.dateStr <= toDateStr(addDays(parseDate(first.dateStr), maxDays)))
+        : [];
+      return [...episode(near, 3), ...episode(planned, 6)].map(entry => {
+        const person = CARE_PEOPLE.find(item => item.id === entry.personId)!;
+        return {
+          id: `care-absence-${entry.personId}-${entry.dateStr}`,
+          personId: entry.personId,
+          personName: person.name,
+          role: person.role,
+          dateStr: entry.dateStr,
+          shift: entry.shift,
+          reason: entry.reason,
+          source: 'frånvaro' as const,
+          status: 'Öppet' as const,
+          createdBy: 'Enheten',
+          handledBy: 'Central bemanning',
+        };
+      });
+    });
+}
+
+const CARE_DEMO_MESSAGE_NEEDS = createCareAbsenceNeeds()
+  .filter(need => careItemUnitId(need) === CARE_UNITS.find(unit => !unit.poolKind)?.id)
+  .slice(0, 2);
+
+function initialCareMessageActivities(): Record<string, CaseActivity[]> {
+  return Object.fromEntries(CARE_DEMO_MESSAGE_NEEDS.map((need, index) => [need.id, [{
+    id: -(index + 10), type: 'message' as const,
+    author: index === 0 ? 'Enheten' : 'Central bemanning',
+    initials: index === 0 ? 'EN' : 'CB',
+    time: index === 0 ? 'Igår' : 'Idag 08:15',
+    text: index === 0 ? 'Vi behöver en ersättare under hela passet.' : 'Jag följer upp bemanningen för det här passet.',
+  }]]));
+}
+
 const SCHOOL_ORGANISATION = {
   id: 'rektorsomrade', label: 'Rektorsområde Väster',
   preschools: [
@@ -831,11 +1068,20 @@ const HOSPITAL_ACTIVITY_TYPES: Record<ActivityKind, { label: string; className: 
   meals: { label: 'Läkemedelshantering', className: 'schema-activity-type-meals' },
   rest: { label: 'Omvårdnad och dokumentation', className: 'schema-activity-type-rest' },
 };
+const CARE_ACTIVITY_TYPES: Record<ActivityKind, { label: string; className: string }> = {
+  pedagogical: { label: 'Avstämning och överlämning', className: 'schema-activity-type-pedagogical' },
+  outdoors: { label: 'Insatser och samordning', className: 'schema-activity-type-outdoors' },
+  meals: { label: 'Stöd och uppföljning', className: 'schema-activity-type-meals' },
+  rest: { label: 'Dokumentation', className: 'schema-activity-type-rest' },
+};
 const PRESCHOOL_ACTIVITY_FILTERS: Array<{ id: ActivityFilterKind; label: string }> = [
   ...Object.entries(PRESCHOOL_ACTIVITY_TYPES).map(([id, type]) => ({ id: id as ActivityKind, label: type.label })),
 ];
 const HOSPITAL_ACTIVITY_FILTERS: Array<{ id: ActivityFilterKind; label: string }> = [
   ...Object.entries(HOSPITAL_ACTIVITY_TYPES).map(([id, type]) => ({ id: id as ActivityKind, label: type.label })),
+];
+const CARE_ACTIVITY_FILTERS: Array<{ id: ActivityFilterKind; label: string }> = [
+  ...Object.entries(CARE_ACTIVITY_TYPES).map(([id, type]) => ({ id: id as ActivityKind, label: type.label })),
 ];
 const INITIAL_REMAINING_PASSES: RemainingPass[] = [
   {
@@ -928,7 +1174,7 @@ function formatActivityTime(minutes: number): string {
   return `${String(Math.floor(bounded / 60)).padStart(2, '0')}:${String(bounded % 60).padStart(2, '0')}`;
 }
 
-function getHospitalActivities(employeeId: string, date: Date, shift: Shift): ScheduleActivity[] {
+function getHospitalActivities(employeeId: string, date: Date, shift: Shift, activityTypes = HOSPITAL_ACTIVITY_TYPES): ScheduleActivity[] {
   const start = timeToMinutes(shift.start);
   const rawEnd = timeToMinutes(shift.end);
   const overnight = rawEnd <= start;
@@ -947,7 +1193,7 @@ function getHospitalActivities(employeeId: string, date: Date, shift: Shift): Sc
       employeeId,
       dateStr,
       kind,
-      label: HOSPITAL_ACTIVITY_TYPES[kind].label,
+      label: activityTypes[kind].label,
       start: formatActivityTime(segmentStart),
       end: formatActivityTime(overnight && index === segments - 1 ? visibleEnd - 1440 : segmentEnd),
     };
@@ -1031,6 +1277,24 @@ function hasPoolDuty(personIndex: number, date: Date): boolean {
 // ─── Substitute availability ──────────────────────────────────────────────────
 
 function genSubAvailability(subId: string, date: Date): SubAvailability|null {
+  const carePersonId = subId.startsWith('employee:care-') ? subId.slice('employee:'.length) : subId.startsWith('care-') ? subId : null;
+  if (carePersonId) {
+    const person = CARE_PERSON_BY_ID.get(carePersonId);
+    if (!person) return null;
+    const dateStr = toDateStr(date);
+    const availabilityDraw = careSeedHash(`${carePersonId}|available|${dateStr}`) % 1000;
+    if (!person.poolKind) {
+      // Bara en liten del av ordinarie personal har anmält intresse för extrapass.
+      if (!person.available || availabilityDraw >= 160) return null;
+    } else {
+      const poolRate = person.poolKind === 'fixed' ? 420 : person.poolKind === 'hourly' ? 140 : 70;
+      if (availabilityDraw >= poolRate) return null;
+    }
+    const window = careSeedHash(`${carePersonId}|window|${dateStr}`) % 10;
+    if (window === 0) return { startH: 22, startM: 0, endH: 7, endM: 0 };
+    if (window < 3) return { startH: 14, startM: 0, endH: 23, endM: 0 };
+    return { startH: 7, startM: 0, endH: 17, endM: 0 };
+  }
   const h=subId.split('').reduce((a,c)=>a+c.charCodeAt(0),0);
   const dv=h+date.getDate()*17+date.getMonth()*31+(date.getDay()||7)*5;
   const wd=date.getDay();
@@ -1285,7 +1549,7 @@ function timeToMinutes(time: string): number {
   return hours * 60 + minutes;
 }
 
-function ActivityTimelineCell({ shift, activities, activityFills, availability, bookedAssignment, absenceLabel, vacancyLabel, statusLabel, assignedSubstituteName, resourceNeedCreatedBy, resourceNeedSource, resourceNeedDisplayStatus, resourceNeedHandler, isOrdered = false, resourceStatus = false, isPast, hospitalMode = false, carryInShift, carryInActivities = [], carryInAbsenceLabel, carryInVacancyLabel, carryInIsOrdered = false, carryInAssignedSubstituteName, carryInIsPast = false, selectedActivityId, onCarryInDoubleClick, onPassDragStart, onPassDragOver, onPassDrop }: {
+function ActivityTimelineCell({ shift, activities, activityFills, availability, bookedAssignment, absenceLabel, vacancyLabel, statusLabel, assignedSubstituteName, resourceNeedCreatedBy, resourceNeedSource, resourceNeedDisplayStatus, resourceNeedHandler, isOrdered = false, resourceStatus = false, isPast, hospitalMode = false, careMode = false, carryInShift, carryInActivities = [], carryInAbsenceLabel, carryInVacancyLabel, carryInIsOrdered = false, carryInAssignedSubstituteName, carryInIsPast = false, selectedActivityId, onCarryInDoubleClick, onPassDragStart, onPassDragOver, onPassDrop }: {
   shift: Shift | null;
   activities: ScheduleActivity[];
   activityFills: Record<string, ActivityFill>;
@@ -1303,6 +1567,7 @@ function ActivityTimelineCell({ shift, activities, activityFills, availability, 
   resourceStatus?: boolean;
   isPast: boolean;
   hospitalMode?: boolean;
+  careMode?: boolean;
   carryInShift?: Shift | null;
   carryInActivities?: ScheduleActivity[];
   carryInAbsenceLabel?: string;
@@ -1337,7 +1602,7 @@ function ActivityTimelineCell({ shift, activities, activityFills, availability, 
     if (portion === 'carry') return [{ start: '00:00', end }];
     return [{ start, end: '24:00' }, { start: '00:00', end }];
   };
-  const activityTypes = hospitalMode ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES;
+  const activityTypes = careMode ? CARE_ACTIVITY_TYPES : hospitalMode ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES;
   const activityBar = (activity: ScheduleActivity, portion: 'start' | 'carry', carry = false) => {
     const presentation = activityTypes[activity.kind];
     const assignment = activityFills[activity.id];
@@ -2639,17 +2904,18 @@ function OpenRequestDialog({ state, onConfirm, onCancel, roleOptions = SUBSTITUT
   );
 }
 
-function ResourceOrderDialogInner({ state, onConfirm, onCancel }: {
+function ResourceOrderDialogInner({ state, onConfirm, onCancel, careMode = false }: {
   state: ResourceOrderDialogState;
   onConfirm: (shift: Shift, msg: string) => void;
   onCancel: () => void;
+  careMode?: boolean;
 }) {
   const [msg, setMsg] = useState('');
   const [start, setStart] = useState(state.shift.start);
   const [end, setEnd] = useState(state.shift.end);
   const resourceLabel = state.resourceType === 'vikarie' ? 'Vikarie' : 'Extrapass';
   return (
-    <Popup visible={true} onHiding={onCancel} title="Bemanna med resurs" width={500} height="auto" showCloseButton={true} dragEnabled={false} wrapperAttr={{ 'data-feedback-dialog-type': 'resource-order' }}>
+    <Popup visible={true} onHiding={onCancel} title={careMode ? 'Beställ resurs' : 'Bemanna med resurs'} width={500} height="auto" showCloseButton={true} dragEnabled={false} wrapperAttr={{ 'data-feedback-dialog-type': 'resource-order' }}>
       <div className="schema-dialog-content">
         <div className="schema-confirm-details">
           <div className="schema-confirm-row">
@@ -2678,10 +2944,10 @@ function ResourceOrderDialogInner({ state, onConfirm, onCancel }: {
           onValueChanged={e => setMsg(e.value ?? '')}
           height={90}
           stylingMode="outlined"
-          placeholder="Skriv eventuell information om bemanningen..."
+          placeholder={careMode ? 'Skriv eventuell information till beställningen...' : 'Skriv eventuell information om bemanningen...'}
         />
         <div className="schema-dialog-actions">
-          <button className="btn-primary" onClick={() => onConfirm({ ...state.shift, start, end }, msg)}>Bemanna</button>
+          <button className="btn-primary" onClick={() => onConfirm({ ...state.shift, start, end }, msg)}>{careMode ? 'Beställ' : 'Bemanna'}</button>
           <button className="btn-secondary" onClick={onCancel}>Avbryt</button>
         </div>
       </div>
@@ -2689,15 +2955,222 @@ function ResourceOrderDialogInner({ state, onConfirm, onCancel }: {
   );
 }
 
-function ResourceOrderDialog({ state, onConfirm, onCancel }: {
+function ResourceOrderDialog({ state, onConfirm, onCancel, careMode = false }: {
   state: ResourceOrderDialogState | null;
   onConfirm: (shift: Shift, msg: string) => void;
   onCancel: () => void;
+  careMode?: boolean;
 }) {
   if (!state) return null;
-  return <ResourceOrderDialogInner state={state} onConfirm={onConfirm} onCancel={onCancel} />;
+  return <ResourceOrderDialogInner state={state} onConfirm={onConfirm} onCancel={onCancel} careMode={careMode} />;
 }
 
+interface NewCareVacancyInput {
+  unitId: string;
+  role: string;
+  dateStr: string;
+  shift: Shift;
+  activities: Array<{ kind: ActivityKind; label: string; start: string; end: string }>;
+}
+
+function careStaffingInput(item: ResourceNeed | ResourceOrder, fallbackActivities: ScheduleActivity[] = []): NewCareVacancyInput {
+  return {
+    unitId: careItemUnitId(item) ?? '',
+    role: item.role,
+    dateStr: item.dateStr,
+    shift: item.shift,
+    activities: (item.activities ?? fallbackActivities).map(({ kind, label, start, end }) => ({ kind, label, start, end })),
+  };
+}
+
+function CareStaffingDetails({ initial, units, defaultUnitId, canEdit = false, onSave, onCancel, assignmentNeedsReview = false, onConfirmAssignment, formId, footerActions = false, onDirtyChange, absenceInfo, onOpenAbsentPerson }: {
+  initial?: NewCareVacancyInput;
+  units: CareUnit[];
+  defaultUnitId: string;
+  canEdit?: boolean;
+  onSave?: (value: NewCareVacancyInput, afterCreateAction?: ResourceNeedActionId) => void;
+  onCancel?: () => void;
+  assignmentNeedsReview?: boolean;
+  onConfirmAssignment?: () => void;
+  formId?: string;
+  footerActions?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+  absenceInfo?: { personId: string; personName: string; reason?: AbsenceReason };
+  onOpenAbsentPerson?: (personId: string) => void;
+}) {
+  const creating = !initial;
+  const editing = creating || canEdit;
+  const [unitId, setUnitId] = useState(initial?.unitId ?? defaultUnitId);
+  const [role, setRole] = useState(initial?.role ?? Object.keys(units.find(unit => unit.id === defaultUnitId)?.roles ?? {})[0] ?? '');
+  const [dateStr, setDateStr] = useState(initial?.dateStr ?? TODAY_STR);
+  const [start, setStart] = useState(initial?.shift.start ?? '08:00');
+  const [end, setEnd] = useState(initial?.shift.end ?? '17:00');
+  const [activities, setActivities] = useState<Array<{ id: number; kind: ActivityKind; start: string; end: string }>>(
+    () => initial ? initial.activities.map(({ kind, start: activityStart, end: activityEnd }, index) => ({ id: index + 1, kind, start: activityStart, end: activityEnd }))
+      : [{ id: 1, kind: 'outdoors', start: '08:00', end: '17:00' }],
+  );
+  const [error, setError] = useState('');
+  const nextActivityId = useRef(activities.length + 1);
+  const unit = units.find(item => item.id === unitId);
+  const unitName = CARE_UNIT_BY_ID.get(unitId)?.name ?? unit?.name ?? 'Okänd enhet';
+  const roles = Object.entries(unit?.roles ?? {}).filter(([, count]) => count > 0).map(([name]) => name);
+  const reset = () => {
+    if (!initial) return;
+    setUnitId(initial.unitId);
+    setRole(initial.role);
+    setDateStr(initial.dateStr);
+    setStart(initial.shift.start);
+    setEnd(initial.shift.end);
+    setActivities(initial.activities.map(({ kind, start: activityStart, end: activityEnd }, index) => ({ id: index + 1, kind, start: activityStart, end: activityEnd })));
+    nextActivityId.current = initial.activities.length + 1;
+    setError('');
+  };
+  const changed = !initial || unitId !== initial.unitId || role !== initial.role || dateStr !== initial.dateStr
+    || start !== initial.shift.start || end !== initial.shift.end
+    || JSON.stringify(activities.map(({ kind, start: activityStart, end: activityEnd }) => ({ kind, start: activityStart, end: activityEnd })))
+      !== JSON.stringify(initial.activities.map(({ kind, start: activityStart, end: activityEnd }) => ({ kind, start: activityStart, end: activityEnd })));
+  useEffect(() => { onDirtyChange?.(!creating && editing && changed); }, [changed, creating, editing, onDirtyChange]);
+  const save = (afterCreateAction?: ResourceNeedActionId) => {
+    if (!unit || !role || !dateStr || (dateStr < TODAY_STR && dateStr !== initial?.dateStr) || !start || !end || start === end) {
+      setError('Välj enhet, roll, ett giltigt datum och giltiga passtider.'); return;
+    }
+    if (creating && activities.length === 0) { setError('Lägg till minst en aktivitet.'); return; }
+    const shiftStart = timeMinutes(start);
+    const shiftEnd = timeMinutes(end) + (timeMinutes(end) <= shiftStart ? 1440 : 0);
+    const invalidActivity = activities.some(activity => {
+      if (!activity.start || !activity.end || activity.start === activity.end) return true;
+      const rawStart = timeMinutes(activity.start);
+      const activityStart = rawStart < shiftStart ? rawStart + 1440 : rawStart;
+      let activityEnd = timeMinutes(activity.end);
+      if (activityEnd <= rawStart) activityEnd += 1440;
+      if (activityEnd <= activityStart) activityEnd += 1440;
+      return activityStart < shiftStart || activityEnd > shiftEnd;
+    });
+    if (invalidActivity) { setError('Varje aktivitet behöver tider inom passet.'); return; }
+    onSave?.({ unitId, role, dateStr,
+      shift: { type: timeMinutes(start) >= 20 * 60 ? 'night' : timeMinutes(start) >= 14 * 60 ? 'evening' : 'day', start, end },
+      activities: activities.map(({ kind, start: activityStart, end: activityEnd }) => ({ kind, label: CARE_ACTIVITY_TYPES[kind].label, start: activityStart, end: activityEnd })),
+    }, afterCreateAction);
+    setError('');
+  };
+  const updateActivity = (id: number, patch: Partial<typeof activities[number]>) => {
+    setActivities(current => current.map(activity => activity.id === id ? { ...activity, ...patch } : activity));
+    setError('');
+  };
+
+  return <div className="care-staffing-details">
+    {assignmentNeedsReview && <div className="care-staffing-review" role="status">Tillsättningen behöver bekräftas efter ändringen.
+      {onConfirmAssignment && <button type="button" className="btn-secondary" onClick={onConfirmAssignment}>Bekräfta tillsättning</button>}
+    </div>}
+    {editing ? <form id={formId} onSubmit={event => {
+      event.preventDefault();
+      const action = ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value as ResourceNeedActionId | undefined;
+      save(action || undefined);
+    }}>
+      <DetailSection title="Bemanningsuppgifter" icon="fa-calendar-day">
+        <div className="schema-create-vacancy-basics">
+          <label>Enhet<select value={unitId} onChange={event => {
+            const nextUnitId = event.currentTarget.value;
+            setUnitId(nextUnitId);
+            setRole(Object.keys(units.find(item => item.id === nextUnitId)?.roles ?? {})[0] ?? '');
+            setError('');
+          }}>{units.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+          <label>Roll<select value={role} onChange={event => { setRole(event.currentTarget.value); setError(''); }}>
+            {roles.includes(role) ? null : <option value={role}>{role}</option>}
+            {roles.map(item => <option key={item} value={item}>{item}</option>)}
+          </select></label>
+          <label>Startdatum<input type="date" min={dateStr < TODAY_STR ? dateStr : TODAY_STR} value={dateStr} onChange={event => { setDateStr(event.currentTarget.value); setError(''); }} /></label>
+          <label>Starttid<input type="time" value={start} onChange={event => { setStart(event.currentTarget.value); setError(''); }} /></label>
+          <label>Sluttid<input type="time" value={end} onChange={event => { setEnd(event.currentTarget.value); setError(''); }} /></label>
+        </div>
+        <p className="schema-create-vacancy-time-hint">En sluttid före starttiden gäller nästa dygn.</p>
+        {absenceInfo && <div className="care-staffing-absence-summary">
+          <span>Frånvarande: {onOpenAbsentPerson
+            ? <button type="button" className="schema-person-detail-link" onClick={() => onOpenAbsentPerson(absenceInfo.personId)}>{absenceInfo.personName}</button>
+            : absenceInfo.personName}</span>
+          <span>Frånvaroorsak: <strong>{absenceInfo.reason ?? 'Ej angiven'}</strong></span>
+        </div>}
+      </DetailSection>
+      <DetailSection title="Aktiviteter" icon="fa-list-check">
+        <div className="schema-create-vacancy-activities-heading"><button type="button" className="btn-secondary" onClick={() => {
+          setActivities(current => [...current, { id: nextActivityId.current++, kind: 'outdoors', start, end }]);
+          setError('');
+        }}><i className="fa-solid fa-plus" aria-hidden="true" /> Lägg till aktivitet</button></div>
+        <div className="schema-create-vacancy-activities">
+          {activities.map((activity, index) => <div key={activity.id} className="schema-create-vacancy-activity">
+            <label>Aktivitet {index + 1}<select value={activity.kind} onChange={event => {
+              const kind = event.currentTarget.value as ActivityKind;
+              updateActivity(activity.id, { kind });
+            }}>{(Object.keys(CARE_ACTIVITY_TYPES) as ActivityKind[]).map(kind => <option key={kind} value={kind}>{CARE_ACTIVITY_TYPES[kind].label}</option>)}</select></label>
+            <label>Från<input type="time" value={activity.start} onChange={event => updateActivity(activity.id, { start: event.currentTarget.value })} /></label>
+            <label>Till<input type="time" value={activity.end} onChange={event => updateActivity(activity.id, { end: event.currentTarget.value })} /></label>
+            <button type="button" className="schema-create-vacancy-remove-activity" onClick={() => setActivities(current => current.filter(item => item.id !== activity.id))} aria-label={`Ta bort aktivitet ${index + 1}`} title="Ta bort aktivitet"><i className="fa-solid fa-trash" /></button>
+          </div>)}
+        </div>
+      </DetailSection>
+      {error && <p className="schema-create-vacancy-error" role="alert">{error}</p>}
+      {!creating && changed && <p className="care-staffing-unsaved" role="status">Spara ändringarna innan du väljer en åtgärd nedan.</p>}
+      {!footerActions && (creating || changed) && <div className="schema-dialog-actions"><button type="submit" className="btn-primary" disabled={!changed}>{creating ? 'Skapa vakans' : 'Spara ändringar'}</button><button type="button" className="btn-secondary" onClick={creating ? onCancel : reset}>{creating ? 'Avbryt' : 'Återställ'}</button></div>}
+    </form> : <>
+      <DetailSection title="Bemanningsuppgifter" icon="fa-calendar-day"><dl className="schema-detail-facts">
+        <DetailFact label="Enhet">{unitName}</DetailFact>
+        <DetailFact label="Roll">{role}</DetailFact>
+        <DetailFact label="Startdatum">{fmtDay(parseDate(dateStr))}</DetailFact>
+        <DetailFact label="Starttid">{start}</DetailFact>
+        <DetailFact label="Sluttid">{end}{timeMinutes(end) <= timeMinutes(start) ? ' nästa dygn' : ''}</DetailFact>
+        {absenceInfo && <>
+          <DetailFact label="Frånvarande medarbetare">{onOpenAbsentPerson
+            ? <button type="button" className="schema-person-detail-link" onClick={() => onOpenAbsentPerson(absenceInfo.personId)}>{absenceInfo.personName}</button>
+            : absenceInfo.personName}</DetailFact>
+          <DetailFact label="Frånvaroorsak">{absenceInfo.reason ?? 'Ej angiven'}</DetailFact>
+        </>}
+      </dl></DetailSection>
+      <DetailSection title="Aktiviteter" icon="fa-list-check"><dl className="schema-detail-facts">
+        {activities.length ? activities.map(activity => <DetailFact key={activity.id} label={CARE_ACTIVITY_TYPES[activity.kind].label}>
+          {activity.start}–{activity.end}
+        </DetailFact>)
+          : <DetailFact label="Aktiviteter">Inga aktiviteter registrerade</DetailFact>}
+      </dl></DetailSection>
+    </>}
+  </div>;
+}
+
+function NewCareVacancyDialog({ units, defaultUnitId, onSave, onCancel, canManage, canStaff }: {
+  units: CareUnit[];
+  defaultUnitId: string;
+  onSave: (vacancy: NewCareVacancyInput, draftActivities: CaseActivity[], afterCreateAction?: ResourceNeedActionId) => void;
+  onCancel: () => void;
+  canManage: boolean;
+  canStaff: boolean;
+}) {
+  const [draftActivities, setDraftActivities] = useState<CaseActivity[]>([]);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  return <CaseActivityModal
+    isOpen
+    feedbackType="create-vacancy"
+    onClose={onCancel}
+    contextKey={defaultUnitId}
+    icon="fa-user-plus"
+    kicker="Vakans"
+    title="Ny vakans"
+    description="Ange arbetsplats, roll, tid och aktiviteter."
+    status={{ label: 'Utkast', tone: 'neutral' }}
+    activities={draftActivities}
+    includeDefaultActivities={false}
+    composerRef={composerRef}
+    onPostMessage={activity => setDraftActivities(current => [...current, { ...activity, id: Date.now() + Math.floor(Math.random() * 1000) }])}
+    details={<CareStaffingDetails units={units} defaultUnitId={defaultUnitId}
+      formId="care-create-vacancy-form" footerActions onSave={(vacancy, action) => onSave(vacancy, draftActivities, action)} onCancel={onCancel} />}
+    actions={<div className="case-activity-action-buttons">
+      <button type="button" className="btn-secondary" onClick={onCancel}>Avbryt</button>
+      <button type="button" className="btn-secondary" onClick={() => composerRef.current?.focus()}><i className="fa-solid fa-comment" /> Kommentera</button>
+      {canStaff && <button type="submit" form="care-create-vacancy-form" value="find-substitute" className="btn-secondary" title="Skapa vakans och hitta ersättare"><i className="fa-solid fa-user-magnifying-glass" /> Hitta ersättare</button>}
+      {canStaff && <button type="submit" form="care-create-vacancy-form" value="assign" className="btn-secondary" title="Skapa vakans och välj vikarie"><i className="fa-solid fa-user-check" /> Tillsätt</button>}
+      {(canManage || canStaff) && <button type="submit" form="care-create-vacancy-form" value="order" className="btn-secondary" title="Skapa vakans och beställ bemanning"><i className="fa-solid fa-people-arrows-left-right" /> Beställ</button>}
+      <button type="submit" form="care-create-vacancy-form" className="btn-primary"><i className="fa-solid fa-plus" /> Skapa vakans</button>
+    </div>}
+  />;
+}
 // ─── Pass and person detail cards ────────────────────────────────────────────
 
 const SHIFT_LABELS: Record<ShiftType, string> = {
@@ -2715,7 +3188,7 @@ function DetailFact({ label, children }: { label: string; children: React.ReactN
   return <div><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-function PassDetailCard({ state, onSaveTime, resourceNeed, resourceNeedOrder, assignedPerson, assignmentFailure, onOpenSubstitute, organisation = 'clinic' }: {
+function PassDetailCard({ state, onSaveTime, resourceNeed, resourceNeedOrder, assignedPerson, assignmentFailure, onOpenSubstitute, organisation = 'clinic', careStaffing }: {
   state: DetailState;
   onSaveTime: (start: string, end: string) => void;
   resourceNeed?: ResourceNeed;
@@ -2724,6 +3197,7 @@ function PassDetailCard({ state, onSaveTime, resourceNeed, resourceNeedOrder, as
   assignmentFailure?: string;
   onOpenSubstitute?: (substituteId: string) => void;
   organisation?: OrganisationScenario;
+  careStaffing?: NewCareVacancyInput;
 }) {
   const [start, setStart] = useState(state.shift.start);
   const [end, setEnd] = useState(state.shift.end);
@@ -2733,12 +3207,14 @@ function PassDetailCard({ state, onSaveTime, resourceNeed, resourceNeedOrder, as
 
   return (
     <div className="order-detail-card pass-detail-card">
+      {careStaffing && <CareStaffingDetails key={`${state.empId}|${state.dateStr}|${state.shift.start}|${state.shift.end}`}
+        initial={careStaffing} units={[]} defaultUnitId={careStaffing.unitId} />}
       <DetailSection title="Passuppgifter" icon="fa-calendar-day"><dl className="schema-detail-facts">
-        <DetailFact label="Arbetstid"><div className="order-detail-time-editor"><label>Starttid<input type="time" value={start} onChange={event => setStart(event.currentTarget.value)} /></label><span>–</span><label>Sluttid<input type="time" value={end} onChange={event => setEnd(event.currentTarget.value)} /></label>{timeChanged && <button type="button" className="btn-secondary" onClick={() => onSaveTime(start, end)}>Spara tid</button>}</div></DetailFact>
+        {!careStaffing && <DetailFact label="Arbetstid"><div className="order-detail-time-editor"><label>Starttid<input type="time" value={start} onChange={event => setStart(event.currentTarget.value)} /></label><span>–</span><label>Sluttid<input type="time" value={end} onChange={event => setEnd(event.currentTarget.value)} /></label>{timeChanged && <button type="button" className="btn-secondary" onClick={() => onSaveTime(start, end)}>Spara tid</button>}</div></DetailFact>}
         {!isSchoolScenario(organisation) && <DetailFact label="Passtyp">{SHIFT_LABELS[state.shift.type]}{passInfo ? ` · ${passInfo}` : ''}</DetailFact>}
         {assignmentFailure && <DetailFact label="Bemanningshinder">{assignmentFailure}</DetailFact>}
         {resourceNeed && <DetailFact label="Kopplat resursbehov">{resourceNeed.createdBy}{resourceNeed.reason ? ` · ${resourceNeed.reason}` : ''}</DetailFact>}
-        {resourceNeedOrder && <DetailFact label="Bemanning">{resourceNeedOrder.status} · Hanteras av {resourceNeedOrder.handledBy}</DetailFact>}
+        {resourceNeedOrder && <DetailFact label="Beställning">{resourceNeedOrder.status} · Hanteras av {resourceNeedOrder.handledBy}</DetailFact>}
         {assignedPerson && <DetailFact label="Tillsatt med">
           {assignedPerson.substituteId && onOpenSubstitute
             ? <button type="button" className="schema-assigned-substitute-link" aria-haspopup="dialog" title={`Visa kandidatdetaljer för ${assignedPerson.name}`} onClick={() => onOpenSubstitute(assignedPerson.substituteId!)}>{assignedPerson.name}</button>
@@ -2853,20 +3329,21 @@ function getKanbanOrderActions(order: ResourceOrder): KanbanOrderContextAction[]
   return actions;
 }
 
-function OrderSubstituteDialog({ order, onConfirm, onCancel }: {
+function OrderSubstituteDialog({ order, candidates = SUBSTITUTE_CANDIDATES, onConfirm, onCancel }: {
   order: ResourceOrder | null;
+  candidates?: SubstituteCandidate[];
   onConfirm: (substitute: SubstituteCandidate) => void;
   onCancel: () => void;
 }) {
   const [selectedId, setSelectedId] = useState('');
   useEffect(() => { setSelectedId(''); }, [order?.id]);
   if (!order) return null;
-  const substitute = SUBSTITUTE_CANDIDATES.find(item => item.id === selectedId);
+  const substitute = candidates.find(item => item.id === selectedId);
   return (
     <Popup visible={true} onHiding={onCancel} title="Välj vikarie" width={430} height="auto" showCloseButton={true} dragEnabled={false} wrapperAttr={{ 'data-feedback-dialog-type': 'choose-substitute' }}>
       <div className="schema-dialog-content">
         <p className="schema-dialog-desc"><strong>{order.personName}</strong><br />{order.dateStr} · {order.shift.start}–{order.shift.end}</p>
-        <SelectBox dataSource={SUBSTITUTE_CANDIDATES} displayExpr="name" valueExpr="id" value={selectedId} onValueChanged={event => setSelectedId(event.value ?? '')} placeholder="Välj vikarie" width="100%" stylingMode="outlined" />
+        <SelectBox dataSource={candidates} displayExpr="name" valueExpr="id" value={selectedId} onValueChanged={event => setSelectedId(event.value ?? '')} placeholder="Välj vikarie" width="100%" stylingMode="outlined" />
         {substitute && <p className="schema-order-substitute-preview">{substitute.role} · matchas mot passets tider och kompetenskrav.</p>}
         <div className="schema-dialog-actions"><button className="btn-primary" disabled={!substitute} onClick={() => substitute && onConfirm(substitute)}>Välj vikarie</button><button className="btn-secondary" onClick={onCancel}>Avbryt</button></div>
       </div>
@@ -2874,9 +3351,10 @@ function OrderSubstituteDialog({ order, onConfirm, onCancel }: {
   );
 }
 
-function ResourceOrdersList({ orders, unreadMessageEntities, selectedOrderId, selectedPersonId, relatedOrderIds, onSelectOrder, onSelectPerson, onClose, onAction, onOpenDetails, onChooseSubstitute, onShowSubstitutes, onOpenSubstitute, candidateButtonLabel = 'Visa vikarier' }: {
+function ResourceOrdersList({ orders, unreadMessageEntities, messageEntities, selectedOrderId, selectedPersonId, relatedOrderIds, onSelectOrder, onSelectPerson, onClose, onAction, onOpenDetails, onChooseSubstitute, onShowSubstitutes, onOpenSubstitute, candidateButtonLabel = 'Visa vikarier', careMode = false }: {
   orders: ResourceOrder[];
   unreadMessageEntities: Set<string>;
+  messageEntities: Set<string>;
   selectedOrderId: string | null;
   selectedPersonId: string | null;
   relatedOrderIds: string[];
@@ -2889,6 +3367,7 @@ function ResourceOrdersList({ orders, unreadMessageEntities, selectedOrderId, se
   onShowSubstitutes?: () => void;
   onOpenSubstitute?: (substituteId: string, dateStr: string) => void;
   candidateButtonLabel?: string;
+  careMode?: boolean;
 }) {
   const [expandedOrderIds, setExpandedOrderIds] = useState<string[]>([]);
   const [contextOrderId, setContextOrderId] = useState<string | null>(null);
@@ -2904,7 +3383,7 @@ function ResourceOrdersList({ orders, unreadMessageEntities, selectedOrderId, se
     <div className="schema-orders-list" aria-live="polite">
       <div className="schema-orders-list-header">
         <div>
-          <h2>Bemanning</h2>
+          <h2>{careMode ? 'Beställningar' : 'Bemanning'}</h2>
           <p>Resursbeställningar som hanteras av annan enhet.</p>
         </div>
         <div className="schema-orders-header-actions">
@@ -2965,11 +3444,11 @@ function ResourceOrdersList({ orders, unreadMessageEntities, selectedOrderId, se
                 <td className={`schema-order-person-cell${selectedPersonId === order.personId ? ' schema-order-person-selected' : ''}${selectedPersonId !== order.personId && relatedOrderIds.includes(order.id) ? ' schema-order-person-related' : ''}`}><button type="button" className="schema-order-person-select" onClick={event => { event.stopPropagation(); onSelectPerson(order); }}><strong>{order.personName}</strong><span>{order.role}</span></button></td>
                 <td>{order.dateStr}</td>
                 <td>{order.shift.start}–{order.shift.end}</td>
-                <td className={`schema-order-status-cell${unreadMessageEntities.has(`order:${order.id}`) ? ' has-unread-message' : ''}`}>
-                  <span className="schema-order-status">{order.status}</span>{unreadMessageEntities.has(`order:${order.id}`) && <NewMessageIndicator className="schema-new-message-indicator-order" />}
+                <td className="schema-order-status-cell">
+                  <span className="schema-order-status">{order.status}</span>
                   {order.acceptedSubstituteId && <small className="schema-order-assigned-substitute">Vikarie: <SubstituteDetailLink name={SUBSTITUTE_CANDIDATES.find(candidate => candidate.id === order.acceptedSubstituteId)?.name ?? 'Vikarie bokad'} substituteId={order.acceptedSubstituteId} dateStr={order.dateStr} onOpen={onOpenSubstitute} /></small>}
                 </td>
-                <td><div className="schema-context-action-cell"><span>{order.handledBy}</span><ContextKebabButton className="schema-context-kebab-inline" targetSelector=".schema-order-row" label={`Fler åtgärder för beställning ${order.personName}`} /></div></td>
+                <td className="schema-order-message-cell"><MessageIndicator hasMessages={messageEntities.has(`order:${order.id}`)} unread={unreadMessageEntities.has(`order:${order.id}`)} className="schema-new-message-indicator-order" /><div className="schema-context-action-cell"><span>{order.handledBy}</span><ContextKebabButton className="schema-context-kebab-inline" targetSelector=".schema-order-row" label={`Fler åtgärder för beställning ${order.personName}`} /></div></td>
               </tr>
               {isExpanded && (
                 <tr className="schema-order-details-row">
@@ -3044,13 +3523,16 @@ const RESOURCE_ORDER_BOARD_COLUMNS: Array<{
   { id: 'booked', label: 'Tillsatt', icon: 'fa-circle-check', status: 'Tillsatt' },
 ];
 
-function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions, activityKinds, hospitalMode = false, selectedRoleId, getActivitiesForPerson, isAcuteNeed, onClose, onAction, onNeedAction, onOpenNeed, onOpenOrder, onChooseSubstitute, onShowSubstitutes, onOpenSubstitute, candidateButtonLabel = 'Visa vikarier', onMoveNeed, onMoveOrder, onReturnOrderToNeed, onRegisterResponses, onTakeBackOrder }: {
+function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, messageEntities, orgOptions, activityKinds, hospitalMode = false, careMode = false, carePermissions, selectedRoleId, getActivitiesForPerson, isAcuteNeed, onClose, onAction, onNeedAction, onOpenNeed, onOpenOrder, onChooseSubstitute, onShowSubstitutes, onOpenSubstitute, candidateButtonLabel = 'Visa vikarier', onMoveNeed, onMoveOrder, onReturnOrderToNeed, onRegisterResponses, onTakeBackOrder, onOpenSeries, onCreateVacancy }: {
   needs: ResourceNeed[];
   orders: ResourceOrder[];
   unreadMessageEntities: Set<string>;
+  messageEntities: Set<string>;
   orgOptions: ResourceBoardOrgOption[];
   activityKinds: ActivityKind[];
   hospitalMode?: boolean;
+  careMode?: boolean;
+  carePermissions?: { assess: boolean; manage: boolean; staff: boolean };
   selectedRoleId: string;
   getActivitiesForPerson: (personId: string, dateStr: string) => ScheduleActivity[];
   isAcuteNeed: (need: ResourceNeed) => boolean;
@@ -3068,8 +3550,13 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
   onReturnOrderToNeed: (orderId: string) => void;
   onRegisterResponses: (orderId: string) => void;
   onTakeBackOrder: (orderId: string) => void;
+  onOpenSeries?: (needIds: string[]) => void;
+  onCreateVacancy?: (unitId?: string) => void;
 }) {
   const [needsHidden, setNeedsHidden] = useState(false);
+  const [bookedHidden, setBookedHidden] = useState(false);
+  const [selectingNeeds, setSelectingNeeds] = useState(false);
+  const [selectedNeedIds, setSelectedNeedIds] = useState<string[]>([]);
   const [kanbanContextTarget, setKanbanContextTarget] = useState<{ kind: 'need'; id: string } | { kind: 'order'; id: string } | null>(null);
   const [kanbanContextActions, setKanbanContextActions] = useState<Array<KanbanOrderContextAction | ResourceNeedAction>>([]);
   const [selectedOrgId, setSelectedOrgId] = useState('all');
@@ -3091,33 +3578,50 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
   const selectedOrg = visibleOrgOptions.find(option => option.id === selectedOrgId);
   const matchesNeedUrgency = (need: ResourceNeed) => urgencyFilter === 'all'
     || (urgencyFilter === 'acute' ? isAcuteNeed(need) : !isAcuteNeed(need));
-  const matchesBoardFilters = (personId: string, dateStr: string) => {
+  const matchesBoardFilters = (item: { personId: string; unitId?: string; dateStr: string; activities?: ScheduleActivity[] }, organisation?: ResourceBoardOrgOption) => {
+    const { personId, dateStr } = item;
     if (!matchesResourceNeedTimeWindow(dateStr, timeWindowFilter)) return false;
-    if (selectedOrg && !selectedOrg.personIds.includes(personId)) return false;
-    if (selectedActivities.length > 0 && !getActivitiesForPerson(personId, dateStr).some(activity => selectedActivities.includes(activity.kind))) return false;
+    if (organisation && !organisationIncludesItem(organisation, item)) return false;
+    if (selectedActivities.length > 0 && !(item.activities ?? getActivitiesForPerson(personId, dateStr)).some(activity => selectedActivities.includes(activity.kind))) return false;
     return true;
   };
-  const activeOrders = orders.filter(order => {
-    if (order.status === 'Avbruten' || !matchesBoardFilters(order.personId, order.dateStr)) return false;
-    if (!order.id.startsWith('resource-order-')) return true;
-    const linkedNeed = needs.find(need => need.id === order.id.slice('resource-order-'.length));
-    return !linkedNeed || matchesNeedUrgency(linkedNeed);
-  });
-  const activeOrderNeedIds = new Set(activeOrders
-    .filter(order => order.id.startsWith('resource-order-'))
-    .map(order => order.id.slice('resource-order-'.length)));
-  const openNeeds = needs.filter(need => need.status === 'Öppet' && matchesNeedUrgency(need) && !activeOrderNeedIds.has(need.id) && matchesBoardFilters(need.personId, need.dateStr));
-  const directlyBookedNeeds = needs.filter(need => need.status === 'Tillsatt' && matchesNeedUrgency(need) && !activeOrderNeedIds.has(need.id) && matchesBoardFilters(need.personId, need.dateStr));
+  const boardItemsFor = (organisation?: ResourceBoardOrgOption) => {
+    const activeOrders = orders.filter(order => {
+      const linkedNeed = order.id.startsWith('resource-order-') ? needs.find(need => need.id === order.id.slice('resource-order-'.length)) : undefined;
+      if (order.status === 'Avbruten' || !matchesBoardFilters({ ...order, unitId: careItemUnitId(order), activities: linkedNeed?.activities }, organisation)) return false;
+      if (!order.id.startsWith('resource-order-')) return true;
+      return !linkedNeed || matchesNeedUrgency(linkedNeed);
+    });
+    const activeOrderNeedIds = new Set(activeOrders
+      .filter(order => order.id.startsWith('resource-order-'))
+      .map(order => order.id.slice('resource-order-'.length)));
+    const openNeeds = needs.filter(need => need.status === 'Öppet' && matchesNeedUrgency(need) && !activeOrderNeedIds.has(need.id) && matchesBoardFilters({ ...need, unitId: careItemUnitId(need) }, organisation));
+    const directlyBookedNeeds = needs.filter(need => need.status === 'Tillsatt' && matchesNeedUrgency(need) && !activeOrderNeedIds.has(need.id) && matchesBoardFilters({ ...need, unitId: careItemUnitId(need) }, organisation));
+    return { activeOrders, openNeeds, directlyBookedNeeds };
+  };
+  const { activeOrders, openNeeds, directlyBookedNeeds } = boardItemsFor(selectedOrg);
+  const selectedOpenNeedIds = openNeeds.filter(need => selectedNeedIds.includes(need.id)).map(need => need.id);
+  const boardCountFor = (organisation?: ResourceBoardOrgOption) => {
+    const items = boardItemsFor(organisation);
+    return items.activeOrders.length + items.openNeeds.length + items.directlyBookedNeeds.length;
+  };
+  const boardCountSuffix = (organisation?: ResourceBoardOrgOption) => {
+    if (!careMode) return '';
+    const count = boardCountFor(organisation);
+    return count > 0 ? ` (${count})` : '';
+  };
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>, columnId: typeof RESOURCE_ORDER_BOARD_COLUMNS[number]['id']) => {
     event.preventDefault();
     const payload = event.dataTransfer.getData('text/plain');
+    if (carePermissions && (payload.startsWith('order:') ? !carePermissions.staff : !carePermissions.manage && !carePermissions.staff)) return;
     if (columnId === 'needs') {
       if (payload.startsWith('order:')) onReturnOrderToNeed(payload.slice(6));
       return;
     }
     const targetStatus = RESOURCE_ORDER_BOARD_COLUMNS.find(column => column.id === columnId)?.status;
     if (!targetStatus || targetStatus === 'Tillsatt') return;
+    if (carePermissions && !carePermissions.staff && targetStatus !== 'Beställd') return;
     if (payload.startsWith('need:')) onMoveNeed(payload.slice(5), targetStatus);
     if (payload.startsWith('order:')) onMoveOrder(payload.slice(6), targetStatus);
   };
@@ -3127,11 +3631,13 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
     event.dataTransfer.setData('text/plain', payload);
   };
 
-  const activitySummary = (personId: string, dateStr: string, compact = false) => {
-    const activities = getActivitiesForPerson(personId, dateStr)
+  const activitySummary = (personId: string, dateStr: string, compact = false, explicitActivities?: ScheduleActivity[]) => {
+    const activities = (explicitActivities ?? getActivitiesForPerson(personId, dateStr))
       .filter(activity => selectedActivities.length === 0 || selectedActivities.includes(activity.kind));
     if (activities.length === 0) return null;
-    const shortLabels: Record<ActivityKind, string> = hospitalMode
+    const shortLabels: Record<ActivityKind, string> = careMode
+      ? { pedagogical: 'Avstämning', outdoors: 'Insatser', meals: 'Uppföljning', rest: 'Dokumentation' }
+      : hospitalMode
       ? { pedagogical: 'Rapport', outdoors: 'Patientrond', meals: 'Läkemedel', rest: 'Omvårdnad' }
       : { pedagogical: 'Pedagogisk', outdoors: 'Utevistelse', meals: 'Måltider', rest: 'Vila' };
     return <div className={`schema-kanban-activities${compact ? ' schema-kanban-activities-compact' : ''}`} aria-label="Aktiviteter">
@@ -3141,32 +3647,39 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
     </div>;
   };
 
-  const renderNeedCard = (need: ResourceNeed, isBooked = false) => (
+  const renderNeedCard = (need: ResourceNeed, isBooked = false) => {
+    const workplace = careMode ? careWorkplace(need.personId, need.unitId) : need.personName;
+    return (
     <article
       key={need.id}
-      className={`schema-kanban-card schema-kanban-need${isBooked ? ' schema-kanban-order-booked' : ''}`}
-      draggable={!isBooked}
+      className={`schema-kanban-card schema-kanban-need${isBooked ? ' schema-kanban-order-booked' : ''}${selectedNeedIds.includes(need.id) ? ' schema-kanban-need-selected' : ''}`}
+      draggable={!isBooked && (!carePermissions || carePermissions.manage || carePermissions.staff)}
       onDragStart={isBooked ? undefined : event => handleDragStart(event, `need:${need.id}`)}
       onDoubleClick={() => onOpenNeed(need)}
       onContextMenu={event => {
         event.preventDefault();
         setKanbanContextTarget({ kind: 'need', id: need.id });
-        setKanbanContextActions(getResourceNeedActions(need));
+        setKanbanContextActions(filterCareNeedActions(getResourceNeedActions(need), carePermissions));
       }}
-      title="Dra behovet till Mottagna eller dubbelklicka för status och logg"
+      title={careMode ? 'Dra vakansen till Mottagna eller dubbelklicka för status och logg' : 'Dra behovet till Mottagna eller dubbelklicka för status och logg'}
     >
-      <div className={`schema-kanban-card-topline schema-kanban-need-topline${unreadMessageEntities.has(`need:${need.id}`) ? ' has-unread-message' : ''}`}>
-        <strong className="schema-kanban-person" title={need.personName}>{need.personName}</strong>
+      <div className={`schema-kanban-card-topline schema-kanban-need-topline${messageEntities.has(`need:${need.id}`) ? ' has-message' : ''}`}>
+        {careMode && selectingNeeds && !isBooked && <input type="checkbox" className="schema-kanban-need-checkbox"
+          aria-label={`${careMode ? 'Välj vakans' : 'Välj behov'} för ${workplace}, ${need.dateStr} ${need.shift.start}–${need.shift.end}`}
+          checked={selectedNeedIds.includes(need.id)}
+          onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+          onChange={event => setSelectedNeedIds(current => event.target.checked ? [...current, need.id] : current.filter(id => id !== need.id))} />}
+        <strong className="schema-kanban-person" title={workplace}>{workplace}</strong>
         <span className="schema-kanban-card-badges">
           <span className={`schema-kanban-urgency${isAcuteNeed(need) ? ' is-acute' : ''}`}>{isAcuteNeed(need) ? 'Akut' : 'Ej akut'}</span>
           {isBooked && <span className="schema-kanban-status">Tillsatt</span>}
-            {unreadMessageEntities.has(`need:${need.id}`) && <NewMessageIndicator className="schema-new-message-indicator-card" />}
-            {getResourceNeedActions(need).length > 0 && <ContextKebabButton className="schema-context-kebab-inline schema-kanban-context-kebab" targetSelector=".schema-kanban-card" label={`Fler åtgärder för resursbehov ${need.personName}`} />}
+            <MessageIndicator hasMessages={messageEntities.has(`need:${need.id}`)} unread={unreadMessageEntities.has(`need:${need.id}`)} className="schema-new-message-indicator-card" />
+            {filterCareNeedActions(getResourceNeedActions(need), carePermissions).length > 0 && <ContextKebabButton className="schema-context-kebab-inline schema-kanban-context-kebab" targetSelector=".schema-kanban-card" label={`Fler åtgärder för ${careMode ? 'vakans' : 'resursbehov'} ${workplace}`} />}
         </span>
       </div>
       <div className="schema-kanban-need-info">
         <span className="schema-kanban-subtitle" title={need.role}>{need.role}</span>
-        {activitySummary(need.personId, need.dateStr, true)}
+        {(!careMode || need.source === 'vakans') && activitySummary(need.personId, need.dateStr, true, need.activities)}
       </div>
       <div className="schema-kanban-meta schema-kanban-need-meta">
         <span>{need.dateStr} · {need.shift.start}–{need.shift.end}</span>
@@ -3177,9 +3690,11 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
         </span>
       </div>
     </article>
-  );
+    );
+  };
 
   const renderOrderCard = (order: ResourceOrder) => {
+    const workplace = careMode ? careWorkplace(order.personId, order.unitId) : order.personName;
     const linkedNeed = order.id.startsWith('resource-order-');
     const linkedResourceNeed = linkedNeed ? needs.find(need => need.id === order.id.slice('resource-order-'.length)) : undefined;
     const yesCount = order.invitedSubstitutes.filter(invite => invite.response === 'Tillgänglig').length;
@@ -3192,30 +3707,30 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
       <article
         key={order.id}
         className={`schema-kanban-card schema-kanban-order schema-kanban-order-compact schema-kanban-order-${order.status === 'Tillsatt' ? 'booked' : order.status === 'Besvarad' ? 'responded' : 'active'}`}
-        draggable={order.status !== 'Tillsatt'}
+        draggable={order.status !== 'Tillsatt' && (!carePermissions || carePermissions.staff)}
         onDragStart={event => handleDragStart(event, `order:${order.id}`)}
         onDoubleClick={() => onOpenOrder(order)}
         onContextMenu={event => {
           event.preventDefault();
           setKanbanContextTarget({ kind: 'order', id: order.id });
-          setKanbanContextActions(getKanbanOrderActions(order));
+          setKanbanContextActions(carePermissions && !carePermissions.staff ? [] : getKanbanOrderActions(order));
         }}
         title="Dubbelklicka för status och händelselogg"
       >
-        <div className={`schema-kanban-card-topline schema-kanban-need-topline${unreadMessageEntities.has(`order:${order.id}`) ? ' has-unread-message' : ''}`}>
-          <strong className="schema-kanban-person" title={order.personName}>{order.personName}</strong>
+        <div className={`schema-kanban-card-topline schema-kanban-need-topline${messageEntities.has(`order:${order.id}`) ? ' has-message' : ''}`}>
+          <strong className="schema-kanban-person" title={workplace}>{workplace}</strong>
           <span className="schema-kanban-card-badges">
             {linkedResourceNeed
               ? <span className={`schema-kanban-urgency${isAcuteNeed(linkedResourceNeed) ? ' is-acute' : ''}`}>{isAcuteNeed(linkedResourceNeed) ? 'Akut' : 'Ej akut'}</span>
               : <span className="schema-kanban-urgency">{order.resourceType === 'vikarie' ? 'Vikarie' : 'Extrapass'}</span>}
             <span className="schema-kanban-status">{order.status}</span>
-            {unreadMessageEntities.has(`order:${order.id}`) && <NewMessageIndicator className="schema-new-message-indicator-card" />}
-            {getKanbanOrderActions(order).length > 0 && <ContextKebabButton className="schema-context-kebab-inline schema-kanban-context-kebab" targetSelector=".schema-kanban-card" label={`Fler åtgärder för bemanning ${order.personName}`} />}
+            <MessageIndicator hasMessages={messageEntities.has(`order:${order.id}`)} unread={unreadMessageEntities.has(`order:${order.id}`)} className="schema-new-message-indicator-card" />
+            {(!carePermissions || carePermissions.staff) && getKanbanOrderActions(order).length > 0 && <ContextKebabButton className="schema-context-kebab-inline schema-kanban-context-kebab" targetSelector=".schema-kanban-card" label={`Fler åtgärder för beställning ${workplace}`} />}
           </span>
         </div>
         <div className="schema-kanban-need-info">
           <span className="schema-kanban-subtitle" title={order.role}>{order.role}</span>
-          {activitySummary(order.personId, order.dateStr, true)}
+          {!careMode && activitySummary(order.personId, order.dateStr, true)}
         </div>
         {responseSummary}
         <div className="schema-kanban-meta schema-kanban-need-meta">
@@ -3223,7 +3738,7 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
           <span className="schema-kanban-need-owner" title={order.acceptedSubstituteId ? 'Ersättare bokad' : `Hanteras av ${order.handledBy}`}>
             <i className={`fa-solid ${order.acceptedSubstituteId ? 'fa-circle-check' : 'fa-user'}`} />
             {order.acceptedSubstituteId
-              ? <SubstituteDetailLink name={SUBSTITUTE_CANDIDATES.find(candidate => candidate.id === order.acceptedSubstituteId)?.name ?? 'Vikarie bokad'} substituteId={order.acceptedSubstituteId} dateStr={order.dateStr} onOpen={onOpenSubstitute} />
+              ? <SubstituteDetailLink name={(careMode ? CARE_SUBSTITUTE_CANDIDATES : SUBSTITUTE_CANDIDATES).find(candidate => candidate.id === order.acceptedSubstituteId)?.name ?? 'Vikarie bokad'} substituteId={order.acceptedSubstituteId} dateStr={order.dateStr} onOpen={onOpenSubstitute} />
               : order.handledBy}
           </span>
         </div>
@@ -3232,11 +3747,11 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
   };
 
   return (
-    <section className="schema-orders-list schema-orders-kanban" aria-live="polite">
+    <section className={`schema-orders-list schema-orders-kanban${careMode ? ' care-orders-kanban' : ''}`} aria-live="polite">
       <div className="schema-orders-list-header">
         <div>
-          <h2>Bemanning</h2>
-          <p>Följ resursbehov från registrering till bokning. Dubbelklicka på ett kort för status och logg.</p>
+          <h2>{careMode ? 'Beställningar' : 'Bemanning'}</h2>
+          <p>{careMode ? 'Följ vakanser från registrering till beställning och tillsättning.' : 'Följ resursbehov från registrering till bokning. Dubbelklicka på ett kort för status och logg.'}</p>
         </div>
         <div className="schema-orders-header-actions">
           {onShowSubstitutes && <button className="btn-secondary schema-vikarie-open-btn" onClick={onShowSubstitutes}><i className="fa-solid fa-user-group" /> {candidateButtonLabel}</button>}
@@ -3247,14 +3762,14 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
       <div className="schema-kanban-filters">
         <label className="schema-kanban-org-filter">Organisation
           <select value={selectedOrgId} onChange={event => setSelectedOrgId(event.currentTarget.value)}>
-            <option value="all">Alla organisationer</option>
+            <option value="all">Alla organisationer{boardCountSuffix()}</option>
             {(['education', 'rectorate', 'preschool', 'team', 'department', 'organisation'] as ResourceBoardOrgLevel[]).map(level => {
               const levelOptions = visibleOrgOptions.filter(option => option.level === level);
               if (levelOptions.length === 0) return null;
               const levelLabels: Record<ResourceBoardOrgLevel, string> = {
                 education: 'Förvaltning', rectorate: 'Rektorsområde', preschool: 'Förskola', team: 'Team', department: 'Avdelning', organisation: 'Organisation',
               };
-              return <optgroup key={level} label={levelLabels[level]}>{levelOptions.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</optgroup>;
+              return <optgroup key={level} label={levelLabels[level]}>{levelOptions.map(option => <option key={option.id} value={option.id}>{option.label}{boardCountSuffix(option)}</option>)}</optgroup>;
             })}
           </select>
         </label>
@@ -3273,14 +3788,14 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
               <label key={kind}><input type="checkbox" checked={selectedActivities.includes(kind)} onChange={event => {
                 const checked = event.currentTarget.checked;
                 setSelectedActivities(current => checked ? [...current, kind] : current.filter(item => item !== kind));
-              }} />{(hospitalMode ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES)[kind].label}</label>
+              }} />{(careMode ? CARE_ACTIVITY_TYPES : hospitalMode ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES)[kind].label}</label>
             ))}
             {selectedActivities.length > 0 && <button type="button" onClick={() => setSelectedActivities([])}>Rensa</button>}
           </div>
         </details>}
         <span className="schema-kanban-filter-hint">Filter följer den valda rollen</span>
       </div>
-      <div className={`schema-kanban-board${needsHidden ? ' schema-kanban-needs-hidden' : ''}`}>
+      <div className={`schema-kanban-board${needsHidden ? ' schema-kanban-needs-hidden' : ''}${bookedHidden ? ' schema-kanban-booked-hidden' : ''}`}>
         {RESOURCE_ORDER_BOARD_COLUMNS.map(column => {
           const columnOrders = column.status ? activeOrders.filter(order => order.status === column.status) : [];
           const count = column.id === 'needs' ? openNeeds.length : column.id === 'booked' ? columnOrders.length + directlyBookedNeeds.length : columnOrders.length;
@@ -3288,7 +3803,10 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
           const yesCount = respondedInvites.filter(invite => invite.response === 'Tillgänglig').length;
           const noCount = respondedInvites.filter(invite => invite.response === 'Kan inte').length;
           if (column.id === 'needs' && needsHidden) {
-            return <button key={column.id} className="schema-kanban-collapsed-needs" onClick={() => setNeedsHidden(false)} title="Visa resursbehov"><i className="fa-solid fa-chevron-right" /><span>Resursbehov</span><b>{count}</b></button>;
+            return <button key={column.id} className="schema-kanban-collapsed-needs" onClick={() => setNeedsHidden(false)} title={careMode ? 'Visa vakanser' : 'Visa resursbehov'}><i className="fa-solid fa-chevron-right" /><span>{careMode ? 'Vakanser' : 'Resursbehov'}</span><b>{count}</b></button>;
+          }
+          if (column.id === 'booked' && bookedHidden) {
+            return <button key={column.id} className="schema-kanban-collapsed-needs schema-kanban-collapsed-booked" onClick={() => setBookedHidden(false)} title="Visa tillsatta"><i className="fa-solid fa-chevron-left" /><span>Tillsatt</span><b>{count}</b></button>;
           }
           return (
             <div
@@ -3298,19 +3816,33 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
               onDrop={event => handleDrop(event, column.id)}
             >
               <header className="schema-kanban-column-header">
-                <div><i className={`fa-solid ${column.icon}`} /><h3>{column.label}</h3><span>{count}</span>
+                <div><i className={`fa-solid ${column.icon}`} /><h3>{column.id === 'needs' && careMode ? 'Vakanser' : column.label}</h3><span>{count}</span>
+                  {column.id === 'needs' && careMode && carePermissions?.assess && onCreateVacancy && <button type="button" className="schema-create-vacancy-button" onClick={() => onCreateVacancy(CARE_UNIT_BY_ID.has(selectedOrgId) ? selectedOrgId : undefined)} aria-label="Skapa vakans" title="Skapa vakans"><i className="fa-solid fa-plus" aria-hidden="true" /></button>}
                   {column.id === 'responded' && <div className="schema-kanban-response-counts" role="group" aria-label={`${yesCount} ja-svar, ${noCount} nej-svar`}>
                     <span aria-hidden="true">👍 {yesCount}</span><span aria-hidden="true">👎 {noCount}</span>
                   </div>}
                 </div>
-              {column.id === 'needs' && <button className="schema-kanban-collapse" onClick={() => setNeedsHidden(true)} aria-label="Dölj resursbehov"><i className="fa-solid fa-chevron-left" /></button>}
+              {column.id === 'needs' && <button className="schema-kanban-collapse" onClick={() => setNeedsHidden(true)} aria-label={careMode ? 'Dölj vakanser' : 'Dölj resursbehov'}><i className="fa-solid fa-chevron-left" /></button>}
+              {column.id === 'booked' && <button className="schema-kanban-collapse" onClick={() => setBookedHidden(true)} aria-label="Dölj tillsatta"><i className="fa-solid fa-chevron-right" /></button>}
               </header>
               <div className="schema-kanban-column-content">
-                {column.id === 'needs' ? openNeeds.map(need => renderNeedCard(need)) : <>
+                {column.id === 'needs' ? <>
+                  {careMode && onOpenSeries && openNeeds.length > 1 && <div className="schema-kanban-need-selection">
+                    <button type="button" className="schema-kanban-select-needs" aria-pressed={selectingNeeds}
+                      onClick={() => { setSelectingNeeds(current => !current); setSelectedNeedIds([]); }}>
+                      {selectingNeeds ? 'Avsluta val' : 'Välj flera vakanser'}
+                    </button>
+                    {selectingNeeds && <span>{selectedOpenNeedIds.length} valda</span>}
+                    {selectingNeeds && selectedOpenNeedIds.length > 1 && <button type="button" className="btn-secondary"
+                      title={carePermissions?.staff ? 'Tillsätt samma vikarie på valda pass' : undefined}
+                      onClick={() => onOpenSeries(selectedOpenNeedIds)}>{carePermissions?.staff ? 'Samma vikarie' : 'Skicka passserien'}</button>}
+                  </div>}
+                  {openNeeds.map(need => renderNeedCard(need))}
+                </> : <>
                   {columnOrders.map(renderOrderCard)}
                   {column.id === 'booked' && directlyBookedNeeds.map(need => renderNeedCard(need, true))}
                 </>}
-                {count === 0 && <div className="schema-kanban-empty">{column.id === 'needs' ? 'Inga nya resursbehov' : 'Inga beställningar'}</div>}
+                {count === 0 && <div className="schema-kanban-empty">{column.id === 'needs' ? careMode ? 'Inga nya vakanser' : 'Inga nya resursbehov' : 'Inga beställningar'}</div>}
               </div>
             </div>
           );
@@ -3336,10 +3868,20 @@ function ResourceOrdersKanban({ needs, orders, unreadMessageEntities, orgOptions
   );
 }
 
-function OrderDetailCard({ order, onSaveTime, onOpenSubstitute }: {
+function OrderDetailCard({ order, candidates = SUBSTITUTE_CANDIDATES, onSaveTime, onOpenSubstitute, careMode = false, linkedNeed, units = [], canEdit = false, onSaveDetails, onConfirmAssignment, fallbackActivities = [], onDirtyChange, onOpenAbsentPerson }: {
   order: ResourceOrder;
+  candidates?: SubstituteCandidate[];
   onSaveTime: (orderId: string, start: string, end: string) => void;
   onOpenSubstitute?: (substituteId: string, dateStr: string) => void;
+  careMode?: boolean;
+  linkedNeed?: ResourceNeed;
+  units?: CareUnit[];
+  canEdit?: boolean;
+  onSaveDetails?: (value: NewCareVacancyInput) => void;
+  onConfirmAssignment?: () => void;
+  fallbackActivities?: ScheduleActivity[];
+  onDirtyChange?: (dirty: boolean) => void;
+  onOpenAbsentPerson?: (personId: string) => void;
 }) {
   const [start, setStart] = useState(order.shift.start);
   const [end, setEnd] = useState(order.shift.end);
@@ -3348,20 +3890,31 @@ function OrderDetailCard({ order, onSaveTime, onOpenSubstitute }: {
 
   return (
     <div className="order-detail-card">
-      <DetailSection title="Bemanningsinformation" icon="fa-people-arrows-left-right"><dl className="schema-detail-facts">
-        <DetailFact label="Passets tid"><div className="order-detail-time-editor"><label>Starttid<input type="time" value={start} onChange={event => setStart(event.currentTarget.value)} /></label><span>–</span><label>Sluttid<input type="time" value={end} onChange={event => setEnd(event.currentTarget.value)} /></label>{timeChanged && <button type="button" className="btn-secondary" onClick={() => onSaveTime(order.id, start, end)}>Spara tid</button>}</div></DetailFact>
+      {careMode && <CareStaffingDetails key={JSON.stringify([order.id, linkedNeed?.dateStr ?? order.dateStr, linkedNeed?.role ?? order.role, linkedNeed?.shift ?? order.shift, linkedNeed?.activities ?? order.activities])}
+        initial={careStaffingInput(linkedNeed ?? order, fallbackActivities)} units={units} defaultUnitId={careItemUnitId(linkedNeed ?? order) ?? ''}
+        canEdit={canEdit} onSave={onSaveDetails} onDirtyChange={onDirtyChange} assignmentNeedsReview={order.assignmentNeedsReview || linkedNeed?.assignmentNeedsReview}
+        absenceInfo={linkedNeed && (linkedNeed.source === 'frånvaro' || linkedNeed.reason) ? { personId: linkedNeed.personId, personName: linkedNeed.personName, reason: linkedNeed.reason } : undefined}
+        onOpenAbsentPerson={onOpenAbsentPerson}
+        onConfirmAssignment={onConfirmAssignment} />}
+      <DetailSection title="Beställningsinformation" icon="fa-people-arrows-left-right"><dl className="schema-detail-facts">
+        {!careMode && <DetailFact label="Passets tid"><div className="order-detail-time-editor"><label>Starttid<input type="time" value={start} onChange={event => setStart(event.currentTarget.value)} /></label><span>–</span><label>Sluttid<input type="time" value={end} onChange={event => setEnd(event.currentTarget.value)} /></label>{timeChanged && <button type="button" className="btn-secondary" onClick={() => onSaveTime(order.id, start, end)}>Spara tid</button>}</div></DetailFact>}
         <DetailFact label="Initierat av">{order.orderedBy}</DetailFact>
         <DetailFact label="Ansvarig handläggare">{order.handledBy}</DetailFact>
-        {order.acceptedSubstituteId && <DetailFact label="Tillsatt med"><SubstituteDetailLink name={SUBSTITUTE_CANDIDATES.find(candidate => candidate.id === order.acceptedSubstituteId)?.name ?? 'Vikarie bokad'} substituteId={order.acceptedSubstituteId} dateStr={order.dateStr} onOpen={onOpenSubstitute} /></DetailFact>}
+        {order.acceptedSubstituteId && <DetailFact label="Tillsatt med"><SubstituteDetailLink name={candidates.find(candidate => candidate.id === order.acceptedSubstituteId)?.name ?? 'Vikarie bokad'} substituteId={order.acceptedSubstituteId} dateStr={order.dateStr} onOpen={onOpenSubstitute} /></DetailFact>}
       </dl></DetailSection>
     </div>
   );
 }
 
 function getResourceNeedActions(need: ResourceNeed): ResourceNeedAction[] {
-  if (need.status === 'Borttaget' || need.status === 'Tillsatt') return [];
+  if (need.status === 'Borttaget') return [];
+  const discussionActions: ResourceNeedAction[] = [
+    { id: 'open', text: 'Öppna', icon: 'arrow-up-right-from-square' },
+    { id: 'comment', text: 'Kommentera', icon: 'comment' },
+  ];
+  if (need.status === 'Tillsatt') return discussionActions;
   return [
-    { id: 'open' as const, text: 'Öppna', icon: 'arrow-up-right-from-square' },
+    ...discussionActions,
     { id: 'find-substitute' as const, text: 'Hitta ersättare', icon: 'user-magnifying-glass' },
     { id: 'assign-direct' as const, text: 'Tillsätt direkt', icon: 'robot' },
     { id: 'assign' as const, text: 'Tillsätt', icon: 'user-check' },
@@ -3370,11 +3923,23 @@ function getResourceNeedActions(need: ResourceNeed): ResourceNeedAction[] {
   ];
 }
 
-function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, selectedRoleId, selectedNeedId, selectedOrderId, relatedNeedIds, relatedOrderIds, onSelectNeed, onSelectOrder, onClose, onOpenDetails, onOpenOrder, onOpenSubstitute, onAction, onOrderAction, onDropPass, onOrderAll, onAssignAll }: {
+function filterCareNeedActions(actions: ResourceNeedAction[], permissions?: { assess: boolean; manage: boolean; staff: boolean }): ResourceNeedAction[] {
+  if (!permissions) return actions;
+  return actions.filter(action => action.id === 'open' || action.id === 'comment'
+    || (action.id === 'remove' && (permissions.assess || permissions.manage))
+    || (action.id === 'order' && (permissions.manage || permissions.staff))
+    || (permissions.staff && ['assign', 'assign-direct', 'find-substitute'].includes(action.id)))
+    .map(action => action.id === 'order' ? { ...action, text: 'Beställ' }
+      : action.id === 'remove' ? { ...action, text: 'Ta bort vakans' } : action);
+}
+
+function ResourceNeedsList({ needs, orders, unreadMessageEntities, messageEntities, orgOptions, carePermissions, selectedRoleId, selectedNeedId, selectedOrderId, relatedNeedIds, relatedOrderIds, onSelectNeed, onSelectOrder, onClose, onOpenDetails, onOpenOrder, onOpenSubstitute, onAction, onOrderAction, onDropPass, onOrderAll, onAssignAll, onOpenSeries, onComment, onCreateVacancy, getActivitiesForPerson }: {
   needs: ResourceNeed[];
   orders: ResourceOrder[];
   unreadMessageEntities: Set<string>;
+  messageEntities: Set<string>;
   orgOptions: ResourceBoardOrgOption[];
+  carePermissions?: { assess: boolean; manage: boolean; staff: boolean };
   selectedRoleId: string;
   selectedNeedId: string | null;
   selectedOrderId: string | null;
@@ -3391,9 +3956,12 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
   onDropPass: (event: React.DragEvent<HTMLDivElement>) => void;
   onOrderAll: (needIds: string[]) => void;
   onAssignAll?: (needIds: string[]) => void;
+  onOpenSeries?: (needIds: string[]) => void;
+  onComment: (needIds: string[]) => void;
+  onCreateVacancy?: (unitId?: string) => void;
+  getActivitiesForPerson: (personId: string, dateStr: string) => ScheduleActivity[];
 }) {
-  const [contextNeedId, setContextNeedId] = useState<string | null>(null);
-  const [contextActions, setContextActions] = useState<ResourceNeedAction[]>([]);
+  const [needContextMenu, setNeedContextMenu] = useState<{ needId: string; actions: ResourceNeedAction[]; x: number; y: number } | null>(null);
   const [contextOrderId, setContextOrderId] = useState<string | null>(null);
   const [contextOrderActions, setContextOrderActions] = useState<OrderContextAction[]>([]);
   const [statusFilter, setStatusFilter] = useState('all');
@@ -3401,6 +3969,19 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
   const [timeWindowFilter, setTimeWindowFilter] = useState<ResourceNeedTimeWindow>('all');
   const [selectedNeedIds, setSelectedNeedIds] = useState<string[]>([]);
   useEffect(() => setSelectedNeedIds([]), [statusFilter, selectedOrgId, timeWindowFilter]);
+  useEffect(() => {
+    if (!needContextMenu) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!(event.target as Element).closest('.schema-resource-needs-context-menu')) setNeedContextMenu(null);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setNeedContextMenu(null); };
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [needContextMenu]);
   const allowedOrgLevels = useMemo<ResourceBoardOrgLevel[]>(() => selectedRoleId === 'admin'
     ? ['education', 'rectorate', 'preschool', 'team', 'department', 'organisation']
     : selectedRoleId === 'chef'
@@ -3414,7 +3995,7 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
   const activeNeeds = needs.filter(need => {
     if (need.status === 'Borttaget') return false;
     if (statusFilter !== 'all' && (need.workflowStatus ?? need.status) !== statusFilter) return false;
-    if (selectedOrg && !selectedOrg.personIds.includes(need.personId)) return false;
+    if (selectedOrg && !organisationIncludesItem(selectedOrg, { ...need, unitId: careItemUnitId(need) })) return false;
     if (!matchesResourceNeedTimeWindow(need.dateStr, timeWindowFilter)) return false;
     return true;
   });
@@ -3424,7 +4005,7 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
     const linkedNeedId = order.id.startsWith('resource-order-') ? order.id.slice('resource-order-'.length) : '';
     if (linkedNeedId && activeNeedIds.has(linkedNeedId)) return false;
     if (statusFilter !== 'all' && order.status !== statusFilter) return false;
-    if (selectedOrg && !selectedOrg.personIds.includes(order.personId)) return false;
+    if (selectedOrg && !organisationIncludesItem(selectedOrg, { ...order, unitId: careItemUnitId(order) })) return false;
     if (!matchesResourceNeedTimeWindow(order.dateStr, timeWindowFilter)) return false;
     return true;
   });
@@ -3438,26 +4019,43 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
   const selectedOpenNeedIds = activeNeeds
     .filter(need => selectedNeedIds.includes(need.id) && need.status === 'Öppet' && !need.workflowStatus)
     .map(need => need.id);
+  const activityTiles = (item: ResourceNeed | ResourceOrder) => {
+    const scheduledActivities = getActivitiesForPerson(item.personId, item.dateStr);
+    const activities = item.activities ?? (scheduledActivities.length > 0 ? scheduledActivities
+      : carePermissions ? getHospitalActivities(item.personId, parseDate(item.dateStr), item.shift, CARE_ACTIVITY_TYPES) : []);
+    if (activities.length === 0) return <span className="schema-resource-need-no-activities">—</span>;
+    const activityTypes = carePermissions ? CARE_ACTIVITY_TYPES : HOSPITAL_ACTIVITY_TYPES;
+    return <span className="schema-resource-need-activities" aria-label="Passets aktiviteter">
+      {activities.map(activity => {
+        const presentation = activityTypes[activity.kind];
+        return <span key={activity.id} className={`schema-resource-need-activity ${presentation.className}`}
+          title={`${presentation.label} · ${activity.start}–${activity.end}`} aria-label={`${presentation.label}, ${activity.start} till ${activity.end}`}>
+          {presentation.label.slice(0, 3).toLocaleUpperCase('sv-SE')}
+        </span>;
+      })}
+    </span>;
+  };
   return (
     <div
       className="schema-orders-list schema-resource-needs-list"
       data-feedback-anchor="resource-needs"
       aria-live="polite"
-      onDragEnter={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
-      onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
-      onDrop={event => { event.preventDefault(); event.stopPropagation(); onDropPass(event); }}
+      onDragEnter={event => { if (!carePermissions || carePermissions.assess) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }}
+      onDragOver={event => { if (!carePermissions || carePermissions.assess) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }}
+      onDrop={event => { if (!carePermissions || carePermissions.assess) { event.preventDefault(); event.stopPropagation(); onDropPass(event); } }}
     >
       <div className="schema-orders-list-header">
         <div>
-          <h2><i className="fa-solid fa-user-clock" aria-hidden="true" /> Resursbehov</h2>
-          <p>Frånvaro, vakanser, extrapass och bemanningsärenden med aktuell status.</p>
+          <h2><i className="fa-solid fa-user-clock" aria-hidden="true" /> {carePermissions ? 'Vakanser' : 'Resursbehov'}</h2>
+          <p>{carePermissions ? 'Frånvaro, nya vakanser, extrapass och beställningar med aktuell status.' : 'Frånvaro, vakanser, extrapass och bemanningsärenden med aktuell status.'}</p>
         </div>
         <div className="schema-orders-header-actions">
-          <span className="schema-orders-count">{visibleItems.length}</span>
-          {onClose && <button className="schema-orders-close" onClick={onClose} aria-label="Stäng resursbehov"><i className="fa-solid fa-xmark" /></button>}
+          <span className="schema-orders-count">{carePermissions ? activeNeeds.length : visibleItems.length}</span>
+          {carePermissions?.assess && onCreateVacancy && <button type="button" className="schema-create-vacancy-button" onClick={() => onCreateVacancy(CARE_UNIT_BY_ID.has(selectedOrgId) ? selectedOrgId : undefined)} aria-label="Skapa vakans" title="Skapa vakans"><i className="fa-solid fa-plus" aria-hidden="true" /></button>}
+          {onClose && <button className="schema-orders-close" onClick={onClose} aria-label={carePermissions ? 'Stäng vakanser' : 'Stäng resursbehov'}><i className="fa-solid fa-xmark" /></button>}
         </div>
       </div>
-      <div className="schema-kanban-filters schema-resource-needs-filters">
+      <div className={`schema-kanban-filters schema-resource-needs-filters${carePermissions ? ' schema-care-needs-filters' : ''}`}>
         <label className="schema-kanban-org-filter">Organisation
           <select value={selectedOrgId} onChange={event => setSelectedOrgId(event.currentTarget.value)}>
             <option value="all">Alla organisationer</option>
@@ -3471,6 +4069,7 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
             })}
           </select>
         </label>
+        <ResourceNeedTimeWindowFilter value={timeWindowFilter} onChange={setTimeWindowFilter} compact />
         <label className="schema-kanban-urgency-filter">Status
           <select value={statusFilter} onChange={event => setStatusFilter(event.currentTarget.value)}>
             <option value="all">Alla statusar</option>
@@ -3482,22 +4081,22 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
             <option value="Tillsatt">Tillsatt</option>
           </select>
         </label>
-        <ResourceNeedTimeWindowFilter value={timeWindowFilter} onChange={setTimeWindowFilter} compact />
       </div>
-      <div className="schema-resource-needs-drop-hint"><i className="fa-solid fa-hand-pointer" /> Dra ett pass hit för att skapa ett resursbehov</div>
+      {(!carePermissions || carePermissions.assess) && <div className="schema-resource-needs-drop-hint"><i className="fa-solid fa-hand-pointer" /> Dra ett pass hit för att skapa {carePermissions ? 'en vakans' : 'ett resursbehov'}</div>}
       {visibleItems.length === 0 ? (
-        <div className="schema-orders-empty"><i className="fa-solid fa-user-clock" /><span>Inga resursbehov eller bemanningsärenden att visa.</span></div>
+        <div className="schema-orders-empty"><i className="fa-solid fa-user-clock" /><span>{carePermissions ? 'Inga vakanser eller beställningar att visa.' : 'Inga resursbehov eller bemanningsärenden att visa.'}</span></div>
       ) : (
         <table className="schema-orders-table">
-          <colgroup><col style={{ width: '8%' }} /><col style={{ width: '16%' }} /><col style={{ width: '29%' }} /><col style={{ width: '22%' }} /><col style={{ width: '25%' }} /></colgroup>
-          <thead><tr><th className="schema-resource-need-select-cell"><input
+          <colgroup><col style={{ width: carePermissions ? '22%' : '25%' }} /><col style={{ width: carePermissions ? '25%' : '21%' }} /><col style={{ width: carePermissions ? '28%' : '28%' }} /><col style={{ width: carePermissions ? '25%' : '26%' }} /></colgroup>
+          <thead><tr><th className="schema-need-date-heading"><input
             type="checkbox"
             className="schema-resource-need-checkbox"
-            aria-label="Välj eller välj av alla visade resursbehov"
+            aria-label={carePermissions ? 'Välj eller välj av alla visade vakanser' : 'Välj eller välj av alla visade resursbehov'}
+            disabled={Boolean(carePermissions && !carePermissions.assess && !carePermissions.manage && !carePermissions.staff)}
             checked={allVisibleNeedsSelected}
             ref={input => { if (input) input.indeterminate = selectedVisibleNeedCount > 0 && !allVisibleNeedsSelected; }}
             onChange={event => setSelectedNeedIds(event.target.checked ? activeNeeds.map(need => need.id) : [])}
-          /></th><th>Behov</th><th>Medarbetare</th><th>Status</th><th>Pass / aktivitet</th></tr></thead>
+          /><span>{carePermissions ? 'Tid' : 'Datum och tid'}</span></th><th>Aktivitet</th><th>Medarbetare och roll</th><th>Status</th></tr></thead>
           <tbody>
             {visibleItems.map(entry => {
               if (entry.kind === 'order') {
@@ -3516,30 +4115,27 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
                     event.preventDefault();
                     onSelectOrder(order);
                     setContextOrderId(order.id);
-                    setContextOrderActions(getOrderContextActions(order));
+                    setContextOrderActions(carePermissions && !carePermissions.staff ? [] : getOrderContextActions(order));
                   }}
                   title="Dubbelklicka för detaljer eller högerklicka för åtgärder"
                 >
-                  <td className="schema-resource-need-select-cell"><input
-                    type="checkbox"
-                    className="schema-resource-need-checkbox"
-                    aria-label={`Bemanning ${order.resourceType === 'vikarie' ? 'Vikarie' : 'Extrapass'} för ${order.personName} ${order.dateStr}`}
-                    title="Välj resursbehov separat för massåtgärder"
-                    disabled
-                  /></td>
-                  <td className={`schema-resource-need-type-cell${unreadMessageEntities.has(`order:${order.id}`) ? ' has-unread-message' : ''}`}>
-                    <span className="schema-resource-need-type-heading"><strong className={`schema-resource-need-kind ${order.resourceType === 'extrapass' ? 'schema-resource-need-kind-extra' : 'schema-resource-need-kind-absence'}`}>{order.resourceType === 'vikarie' ? 'Vikarie' : 'Extrapass'}</strong>{unreadMessageEntities.has(`order:${order.id}`) && <NewMessageIndicator className="schema-new-message-indicator-resource" />}</span>
-                    <span title={order.dateStr}>{DAY_NAMES[dayIdx(parseDate(order.dateStr))]}</span>
+                  <td className="schema-need-date-cell"><div className="schema-need-date-content">
+                    <input type="checkbox" className="schema-resource-need-checkbox" aria-label={`Beställning för ${order.personName} ${order.dateStr}`} disabled />
+                    <div><time dateTime={order.dateStr} title={fmtDay(parseDate(order.dateStr))} aria-label={fmtDay(parseDate(order.dateStr))}>{carePermissions ? DAY_NAMES[dayIdx(parseDate(order.dateStr))] : order.dateStr}</time><strong>{order.shift.start}–{order.shift.end}</strong></div>
+                  </div></td>
+                  <td className="schema-need-activity-cell">
+                    {carePermissions ? activityTiles(order) : <>
+                      <strong className={`schema-resource-need-kind ${order.resourceType === 'extrapass' ? 'schema-resource-need-kind-extra' : 'schema-resource-need-kind-absence'}`}>Beställning</strong>
+                      <span>{order.resourceType === 'vikarie' ? 'Vikarie' : 'Extrapass'}</span>
+                    </>}
                   </td>
-                  <td><strong>{order.personName}</strong><span className="schema-order-person-role">{order.role}</span></td>
-                  <td className="schema-resource-need-status-cell">
+                  <td className="schema-need-person-cell"><strong>{order.personName}</strong><span className="schema-order-person-role">{order.role}</span></td>
+                  <td className="schema-resource-need-status-cell schema-context-host">
+                    <MessageIndicator hasMessages={messageEntities.has(`order:${order.id}`)} unread={unreadMessageEntities.has(`order:${order.id}`)} className="schema-new-message-indicator-resource" />
                     <span className="schema-order-status">{order.status}</span>
-                    <small>Bemanning · {order.handledBy}</small>
+                    <small>{order.handledBy}</small>
                     {order.status === 'Tillsatt' && assignedSubstitute && <small className="schema-order-assigned-substitute">Tillsatt med <SubstituteDetailLink name={assignedSubstitute} substituteId={order.acceptedSubstituteId} dateStr={order.dateStr} onOpen={onOpenSubstitute} /></small>}
-                  </td>
-                  <td className="schema-resource-need-pass-cell schema-context-host">
-                    <strong className={`schema-resource-need-pass-time schema-resource-need-pass-${order.shift.type}`}>{order.shift.start}–{order.shift.end}</strong>
-                    <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-resource-order-row" label={`Fler åtgärder för bemanning ${order.personName}`} />
+                    {(!carePermissions || carePermissions.staff) && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-resource-order-row" label={`Fler åtgärder för beställning ${order.personName}`} />}
                   </td>
                 </tr>;
               }
@@ -3560,39 +4156,39 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
                 onContextMenu={event => {
                   event.preventDefault();
                   onSelectNeed(need);
-                  setContextNeedId(need.id);
-                  setContextActions(getResourceNeedActions(need));
+                  const commentCount = selectedNeedIds.includes(need.id) ? selectedNeedIds.length : 1;
+                  const actions = filterCareNeedActions(getResourceNeedActions(need), carePermissions).map(action => action.id === 'comment' && commentCount > 1
+                    ? { ...action, text: `Kommentera ${commentCount} markerade` } : action);
+                  setNeedContextMenu({ needId: need.id, actions,
+                    x: Math.max(8, Math.min(event.clientX, window.innerWidth - 210)),
+                    y: Math.max(8, Math.min(event.clientY, window.innerHeight - actions.length * 38 - 16)) });
                 }}
                 title="Dubbelklicka för detaljer eller högerklicka för åtgärder"
               >
-                <td className="schema-resource-need-select-cell"><input
+                <td className="schema-need-date-cell"><div className="schema-need-date-content"><input
                     type="checkbox"
                     className="schema-resource-need-checkbox"
-                    aria-label={`Välj resursbehov ${resourceNeedLabel(need.source)} för ${need.personName} ${need.dateStr}`}
+                    aria-label={`Välj ${carePermissions ? 'vakans' : 'behov'} ${resourceNeedLabel(need.source)} för ${need.personName} ${need.dateStr}`}
+                    disabled={Boolean(carePermissions && !carePermissions.assess && !carePermissions.manage && !carePermissions.staff)}
                     checked={selectedNeedIds.includes(need.id)}
                     onClick={event => event.stopPropagation()}
                     onDoubleClick={event => event.stopPropagation()}
                     onChange={event => setSelectedNeedIds(current => event.target.checked ? [...current, need.id] : current.filter(id => id !== need.id))}
-                  /></td>
-                <td className={`schema-resource-need-type-cell${unreadMessageEntities.has(`need:${need.id}`) ? ' has-unread-message' : ''}`}>
-                  <span className="schema-resource-need-type-heading"><strong className={`schema-resource-need-kind schema-resource-need-kind-${need.source === 'pass' ? 'extra' : 'absence'}`}>{resourceNeedLabel(need.source)}</strong>{unreadMessageEntities.has(`need:${need.id}`) && <NewMessageIndicator className="schema-new-message-indicator-resource" />}</span>
-                  <span title={need.dateStr}>{DAY_NAMES[dayIdx(parseDate(need.dateStr))]}</span>
-                  {need.source === 'frånvaro' && need.reason && <small>{need.reason}</small>}
+                  /><div><time dateTime={need.dateStr} title={fmtDay(parseDate(need.dateStr))} aria-label={fmtDay(parseDate(need.dateStr))}>{carePermissions ? DAY_NAMES[dayIdx(parseDate(need.dateStr))] : need.dateStr}</time><strong>{need.shift.start}–{need.shift.end}</strong></div></div></td>
+                <td className="schema-need-activity-cell">
+                  {carePermissions ? activityTiles(need) : <>
+                    <strong className={`schema-resource-need-kind schema-resource-need-kind-${need.source === 'pass' ? 'extra' : 'absence'}`}>{resourceNeedLabel(need.source)}</strong>
+                    {need.source === 'frånvaro' && need.reason && <small>{need.reason}</small>}
+                    {need.activities && need.activities.length > 0 && activityTiles(need)}
+                  </>}
                 </td>
-                <td><strong>{need.source === 'pass' ? 'Extrapass' : need.personName}</strong><span className="schema-order-person-role">{need.role}</span></td>
-                <td className="schema-resource-need-status-cell">
+                <td className="schema-need-person-cell"><strong>{need.source === 'pass' ? 'Extrapass' : need.personName}</strong><span className="schema-order-person-role">{need.role}</span></td>
+                <td className="schema-resource-need-status-cell schema-context-host">
+                  <MessageIndicator hasMessages={messageEntities.has(`need:${need.id}`)} unread={unreadMessageEntities.has(`need:${need.id}`)} className="schema-new-message-indicator-resource" />
                   <span className={`schema-order-status schema-resource-need-status-${need.workflowStatus === 'Tillsatt' || need.status === 'Tillsatt' ? 'filled' : need.handledBy === 'Maja Andersson' ? 'requester' : 'open'}`}>{need.workflowStatus ?? need.status}</span>
-                  <small className={need.handledBy === 'Maja Andersson' ? 'schema-resource-need-owner-requester' : ''}>{need.handledBy === 'Maja Andersson' ? 'Beställare' : 'Bemanning'} · {need.handledBy}</small>
+                  <small className={need.handledBy === 'Maja Andersson' ? 'schema-resource-need-owner-requester' : ''}>Hanteras av {need.handledBy}</small>
                   {isFilled && assignedSubstituteName && <small className="schema-order-assigned-substitute">Tillsatt med <SubstituteDetailLink name={assignedSubstituteName} substituteId={assignedSubstituteId} dateStr={need.dateStr} onOpen={onOpenSubstitute} /></small>}
-                </td>
-                <td className="schema-resource-need-pass-cell schema-context-host">
-                  <strong className={`schema-resource-need-pass-time schema-resource-need-pass-${need.shift.type}`}>{need.shift.start}–{need.shift.end}</strong>
-                  {need.activities && need.activities.length > 0 && <span className="schema-resource-need-activities">
-                    {need.activities.slice(0, 2).map(activity => <span key={activity.id} className={`schema-resource-need-activity ${HOSPITAL_ACTIVITY_TYPES[activity.kind].className}`} title={`${activity.label} · ${activity.start}–${activity.end}`}>
-                      {activity.label.slice(0, 3).toUpperCase()}
-                    </span>)}
-                  </span>}
-                  <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-resource-need-row" label={`Fler åtgärder för resursbehov ${need.personName}`} />
+                  {filterCareNeedActions(getResourceNeedActions(need), carePermissions).length > 0 && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-resource-need-row" label={`Fler åtgärder för ${carePermissions ? 'vakans' : 'behov'} ${need.personName}`} />}
                 </td>
               </tr>
               );
@@ -3600,23 +4196,27 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
           </tbody>
         </table>
       )}
-      <div className="schema-resource-needs-bulk-actions">
-        <button className="btn-secondary" disabled={selectedOpenNeedIds.length === 0} onClick={() => { onOrderAll(selectedOpenNeedIds); setSelectedNeedIds([]); }}>
-          <i className="fa-solid fa-people-arrows-left-right" /> Bemanna
-        </button>
-        {onAssignAll && <button className="btn-primary" disabled={selectedOpenNeedIds.length === 0} onClick={() => { onAssignAll(selectedOpenNeedIds); setSelectedNeedIds([]); }}>
+      {(!carePermissions || carePermissions.assess || carePermissions.manage || carePermissions.staff) && <div className="schema-resource-needs-bulk-actions">
+        {onOpenSeries && <button className="btn-primary schema-bulk-series-button" disabled={selectedOpenNeedIds.length === 0}
+          title={carePermissions?.staff ? 'Tillsätt samma vikarie på valda pass' : undefined}
+          onClick={() => onOpenSeries(selectedOpenNeedIds)}>
+          <i className="fa-solid fa-layer-group" /> {carePermissions?.staff ? 'Samma vikarie' : 'Skicka passserie'} ({selectedOpenNeedIds.length})
+        </button>}
+        {(!carePermissions || carePermissions.manage || carePermissions.staff) && <button className="btn-secondary" disabled={selectedOpenNeedIds.length === 0} onClick={() => { onOrderAll(selectedOpenNeedIds); setSelectedNeedIds([]); }}>
+          <i className="fa-solid fa-people-arrows-left-right" /> {carePermissions ? 'Beställ' : 'Bemanna'}
+        </button>}
+        {onAssignAll && (!carePermissions || carePermissions.staff) && <button className="btn-primary" disabled={selectedOpenNeedIds.length === 0} onClick={() => { onAssignAll(selectedOpenNeedIds); setSelectedNeedIds([]); }}>
           <i className="fa-solid fa-robot" /> Tillsätt
         </button>}
-      </div>
-      <ContextMenu
-        target=".schema-resource-need-row"
-        showEvent="contextmenu"
-        dataSource={contextActions}
-        itemRender={renderSchemaContextMenuItem}
-        onItemClick={event => {
-          if (contextNeedId && event.itemData) onAction(contextNeedId, event.itemData as ResourceNeedAction);
-        }}
-      />
+      </div>}
+      {needContextMenu && createPortal(<div className="schema-resource-needs-context-menu" role="menu"
+        style={{ left: needContextMenu.x, top: needContextMenu.y }}>
+        {needContextMenu.actions.map(action => <button key={action.id} type="button" role="menuitem" onClick={() => {
+          if (action.id === 'comment') onComment(selectedNeedIds.includes(needContextMenu.needId) ? selectedNeedIds : [needContextMenu.needId]);
+          else onAction(needContextMenu.needId, action);
+          setNeedContextMenu(null);
+        }}><i className={`fa-solid fa-${action.icon}`} aria-hidden="true" />{action.text}</button>)}
+      </div>, document.body)}
       <ContextMenu
         target=".schema-resource-order-row"
         showEvent="contextmenu"
@@ -3630,21 +4230,38 @@ function ResourceNeedsList({ needs, orders, unreadMessageEntities, orgOptions, s
   );
 }
 
-function ResourceNeedDetailCard({ need, order, onOpenSubstitute }: {
+function ResourceNeedDetailCard({ need, order, onOpenSubstitute, careMode = false, units = [], canEdit = false, onSaveDetails, onConfirmAssignment, fallbackActivities = [], onDirtyChange, onOpenAbsentPerson }: {
   need: ResourceNeed;
   order?: ResourceOrder;
   onOpenSubstitute?: (substituteId: string, dateStr: string) => void;
+  careMode?: boolean;
+  units?: CareUnit[];
+  canEdit?: boolean;
+  onSaveDetails?: (value: NewCareVacancyInput) => void;
+  onConfirmAssignment?: () => void;
+  fallbackActivities?: ScheduleActivity[];
+  onDirtyChange?: (dirty: boolean) => void;
+  onOpenAbsentPerson?: (personId: string) => void;
 }) {
   return (
     <div className="order-detail-card">
-      <DetailSection title="Behovsöversikt" icon="fa-user-clock"><dl className="schema-detail-facts">
+      {careMode && <CareStaffingDetails key={JSON.stringify([need.id, need.dateStr, need.role, need.shift, need.activities])}
+        initial={careStaffingInput(need, fallbackActivities)} units={units} defaultUnitId={careItemUnitId(need) ?? ''}
+        canEdit={canEdit} onSave={onSaveDetails} onDirtyChange={onDirtyChange} assignmentNeedsReview={need.assignmentNeedsReview || order?.assignmentNeedsReview}
+        absenceInfo={need.source === 'frånvaro' || need.reason ? { personId: need.personId, personName: need.personName, reason: need.reason } : undefined}
+        onOpenAbsentPerson={onOpenAbsentPerson}
+        onConfirmAssignment={onConfirmAssignment} />}
+      {!careMode && <DetailSection title="Behovsöversikt" icon="fa-user-clock"><dl className="schema-detail-facts">
         <DetailFact label="Behovstyp">{resourceNeedLabel(need.source)}</DetailFact>
         <DetailFact label="Orsak">{need.reason ?? 'Skapat från pass'}</DetailFact>
         <DetailFact label="Skapat av">{need.createdBy}</DetailFact>
         <DetailFact label="Hanteras av">{need.handledBy}</DetailFact>
         {need.assignedSubstituteId && <DetailFact label="Tillsatt med"><SubstituteDetailLink name={need.assignedSubstituteName ?? SUBSTITUTE_CANDIDATES.find(candidate => candidate.id === need.assignedSubstituteId)?.name ?? 'Vikarie'} substituteId={need.assignedSubstituteId} dateStr={need.dateStr} onOpen={onOpenSubstitute} /></DetailFact>}
-      </dl></DetailSection>
-      {order && <DetailSection title="Kopplat bemanningsärende" icon="fa-people-arrows-left-right"><dl className="schema-detail-facts">
+      </dl></DetailSection>}
+      {!careMode && need.activities && need.activities.length > 0 && <DetailSection title="Aktiviteter" icon="fa-list-check"><dl className="schema-detail-facts">
+        {need.activities.map(activity => <DetailFact key={activity.id} label={activity.label}>{activity.start}–{activity.end}</DetailFact>)}
+      </dl></DetailSection>}
+      {order && <DetailSection title="Kopplad beställning" icon="fa-people-arrows-left-right"><dl className="schema-detail-facts">
         <DetailFact label="Status">{order.status}</DetailFact>
         <DetailFact label="Initierat av">{order.orderedBy}</DetailFact>
         <DetailFact label="Ansvarig handläggare">{order.handledBy}</DetailFact>
@@ -3661,6 +4278,7 @@ interface SchemaProps {
   useAlternativeOrganisationVisualization?: boolean;
   resourceNeedPrototype?: boolean;
   alwaysShowResourceNeeds?: boolean;
+  careOrganisation?: boolean;
   initialActiveView?: 'schema' | 'orders';
 }
 
@@ -3670,11 +4288,20 @@ export const Schema = ({
   useAlternativeOrganisationVisualization = false,
   resourceNeedPrototype = false,
   alwaysShowResourceNeeds = false,
+  careOrganisation = false,
   initialActiveView = 'schema',
 }: SchemaProps) => {
   const navigateTo = useNavigate();
   const automation = useOptionalAutomation();
-  const { selectedOrganisation, selectedRoleId } = useRole();
+  const { selectedOrganisation, selectedRoleId, selectedCarePersona } = useRole();
+  const careAccessibleUnits = useMemo(() => careOrganisation
+    ? CARE_UNITS.filter(unit => !unit.poolKind && canSeeCareUnit(selectedCarePersona, unit))
+    : [], [careOrganisation, selectedCarePersona]);
+  const careAccessibleUnitIds = useMemo(() => new Set(careAccessibleUnits.map(unit => unit.id)), [careAccessibleUnits]);
+  const defaultCareGroupId = careAccessibleUnits[0] ? `care:unit:${careAccessibleUnits[0].id}` : '';
+  const careCanAssess = !careOrganisation || selectedCarePersona.permissions.includes('assess');
+  const careCanStaff = !careOrganisation || selectedCarePersona.permissions.includes('staff');
+  const careCanManage = !careOrganisation || selectedCarePersona.permissions.includes('manage');
   const feedbackView = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('feedbackView');
   const feedbackDialog = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('feedbackDialog');
   const feedbackViewParts = feedbackView?.match(/^(schema|orders|resource-needs):(dag|arbetsvecka|vecka|sjuDagar|femDagar|manad|period|ar):(\d{4}-\d{2}-\d{2})$/);
@@ -3687,7 +4314,8 @@ export const Schema = ({
   ];
 
   // ── Filter state ──
-  const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
+  const [selectedGroups, setSelectedGroups] = useState<string[]>(() => defaultCareGroupId ? [defaultCareGroupId] : []);
+  const [careEmployeeSort, setCareEmployeeSort] = useState<CareEmployeeSortMode>('unit-role');
   const [selectedActivityFilters, setSelectedActivityFilters] = useState<ActivityFilterKind[]>([]);
   const [selectedPass,   setSelectedPass]   = useState('alla');
   const [textFilter,     setTextFilter]     = useState('');
@@ -3712,7 +4340,11 @@ export const Schema = ({
   const [assignmentFailures, setAssignmentFailures] = useState<Record<string, string>>({});
   const [resourceOrders, setResourceOrders] = useState<ResourceOrder[]>([]);
   const resourceOrdersRef = useRef(resourceOrders);
-  const [resourceNeeds, setResourceNeeds] = useState<ResourceNeed[]>([]);
+  const [resourceNeeds, setResourceNeeds] = useState<ResourceNeed[]>(() => careOrganisation ? createCareAbsenceNeeds() : []);
+  const [seriesTargets, setSeriesTargets] = useState<PassSeriesTarget[] | null>(null);
+  const [seriesCandidateId, setSeriesCandidateId] = useState('');
+  const [selectedSeriesPassKeys, setSelectedSeriesPassKeys] = useState<string[]>([]);
+  const seriesAnchorRef = useRef<{ personId: string; dateStr: string } | null>(null);
   const [highlightedScheduleObject, setHighlightedScheduleObject] = useState<{ personId: string; dateStr: string; activityId?: string } | null>(null);
   const [highlightedNeedId, setHighlightedNeedId] = useState<string | null>(null);
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
@@ -3720,7 +4352,12 @@ export const Schema = ({
   const [highlightedCandidateId, setHighlightedCandidateId] = useState<string | null>(null);
   const [highlightedCandidateBooking, setHighlightedCandidateBooking] = useState<{ candidateId: string; dateStr: string } | null>(null);
   const [resourceNeedDetail, setResourceNeedDetail] = useState<ResourceNeed | null>(null);
-  const [resourceNeedActivities, setResourceNeedActivities] = useState<Record<string, CaseActivity[]>>({});
+  const [newVacancyUnitId, setNewVacancyUnitId] = useState<string | null>(null);
+  const [pendingNewCareAction, setPendingNewCareAction] = useState<{ needId: string; action: ResourceNeedAction } | null>(null);
+  const handledNewCareActionRef = useRef<string | null>(null);
+  const [commentNeedIds, setCommentNeedIds] = useState<string[]>([]);
+  const [commentText, setCommentText] = useState('');
+  const [resourceNeedActivities, setResourceNeedActivities] = useState<Record<string, CaseActivity[]>>(() => careOrganisation ? initialCareMessageActivities() : {});
   const [resourceNeedAssignmentId, setResourceNeedAssignmentId] = useState<string | null>(null);
   const [resourceNeedOrderTargetId, setResourceNeedOrderTargetId] = useState<string | null>(null);
   const automationProcessedNeedIdsRef = useRef<Set<string>>(new Set());
@@ -3743,12 +4380,42 @@ export const Schema = ({
   const [openRequestState, setOpenRequestState] = useState<OpenRequestState | null>(null);
   const [resourceOrderDialogState, setResourceOrderDialogState] = useState<ResourceOrderDialogState | null>(null);
   const [orderDetail, setOrderDetail] = useState<ResourceOrder | null>(null);
+  const [orderDetailsDirty, setOrderDetailsDirty] = useState(false);
+  const [resourceNeedDetailsDirty, setResourceNeedDetailsDirty] = useState(false);
   const [orderAssignment, setOrderAssignment] = useState<ResourceOrder | null>(null);
   const [orderActivities, setOrderActivities] = useState<Record<string, CaseActivity[]>>({});
   const [passActivities, setPassActivities] = useState<Record<string, CaseActivity[]>>({});
   const [personActivities, setPersonActivities] = useState<Record<string, CaseActivity[]>>({});
   const [substituteActivities, setSubstituteActivities] = useState<Record<string, CaseActivity[]>>({});
-  const [unreadMessageEntities, setUnreadMessageEntities] = useState<Set<string>>(() => new Set());
+  const [unreadMessageEntities, setUnreadMessageEntities] = useState<Set<string>>(() => {
+    const newMessageNeed = careOrganisation ? CARE_DEMO_MESSAGE_NEEDS[1] : undefined;
+    return new Set(newMessageNeed ? [
+      `need:${newMessageNeed.id}`,
+      `pass:${newMessageNeed.personId}|${newMessageNeed.dateStr}`,
+      `person:${newMessageNeed.personId}`,
+    ] : []);
+  });
+  const messageEntities = useMemo(() => {
+    const keys = new Set<string>();
+    Object.entries(passActivities).forEach(([passKey, activities]) => {
+      if (activities.some(isConversationMessage)) keys.add(`pass:${passKey}`);
+    });
+    Object.entries(resourceNeedActivities).forEach(([needId, activities]) => {
+      if (!activities.some(isConversationMessage)) return;
+      keys.add(`need:${needId}`);
+      const need = resourceNeeds.find(item => item.id === needId);
+      if (need) keys.add(`pass:${need.personId}|${need.dateStr}`);
+    });
+    Object.entries(orderActivities).forEach(([orderId, activities]) => {
+      if (!activities.some(isConversationMessage)) return;
+      keys.add(`order:${orderId}`);
+      const order = resourceOrders.find(item => item.id === orderId);
+      if (order && !order.personId.startsWith('open-request-')) keys.add(`pass:${order.personId}|${order.dateStr}`);
+      const linkedNeedId = orderId.startsWith('resource-order-') ? orderId.slice('resource-order-'.length) : '';
+      if (linkedNeedId && resourceNeeds.some(need => need.id === linkedNeedId)) keys.add(`need:${linkedNeedId}`);
+    });
+    return keys;
+  }, [orderActivities, passActivities, resourceNeedActivities, resourceNeeds, resourceOrders]);
 
   const markMessageEntitiesUnread = useCallback((keys: string[]) => {
     if (keys.length === 0) return;
@@ -3784,10 +4451,10 @@ export const Schema = ({
       ...current,
       [orderId]: [...(current[orderId] ?? []), newActivity],
     }));
-    if (activity.type === 'message' && activity.author !== 'Du' && !activity.isCurrentUser) {
+    if (isConversationMessage(activity) && activity.author !== 'Du' && !activity.isCurrentUser) {
       const order = resourceOrders.find(item => item.id === orderId);
       const keys = [`order:${orderId}`];
-      if (order) keys.push(`pass:${order.personId}|${order.dateStr}`, `person:${order.personId}`);
+      if (order && !order.personId.startsWith('open-request-')) keys.push(`pass:${order.personId}|${order.dateStr}`, `person:${order.personId}`);
       if (orderId.startsWith('resource-order-') && resourceNeeds.some(need => need.id === orderId.slice('resource-order-'.length))) {
         keys.push(`need:${orderId.slice('resource-order-'.length)}`);
       }
@@ -3800,15 +4467,55 @@ export const Schema = ({
       ...current,
       [needId]: [...(current[needId] ?? []), newActivity],
     }));
-    if (activity.type === 'message' && activity.author !== 'Du' && !activity.isCurrentUser) {
+    if (isConversationMessage(activity) && activity.author !== 'Du' && !activity.isCurrentUser) {
       const need = resourceNeeds.find(item => item.id === needId);
-      const order = resourceOrders.find(item => item.id === `resource-order-${needId}`);
       const keys = [`need:${needId}`];
       if (need) keys.push(`pass:${need.personId}|${need.dateStr}`, `person:${need.personId}`);
-      if (order) keys.push(`order:${order.id}`);
       markMessageEntitiesUnread(keys);
     }
-  }, [markMessageEntitiesUnread, resourceNeeds, resourceOrders]);
+  }, [markMessageEntitiesUnread, resourceNeeds]);
+  const createStandaloneCareVacancy = useCallback((vacancy: NewCareVacancyInput, draftActivities: CaseActivity[] = [], afterCreateAction?: ResourceNeedActionId) => {
+    if (!careOrganisation || !careCanAssess || !careAccessibleUnitIds.has(vacancy.unitId)) return;
+    const id = `care-vacancy-${crypto.randomUUID()}`;
+    const need: ResourceNeed = {
+      id, personId: id, unitId: vacancy.unitId, personName: 'Vakans', role: vacancy.role,
+      dateStr: vacancy.dateStr, shift: vacancy.shift, source: 'vakans', status: 'Öppet',
+      activities: vacancy.activities.map((activity, index) => ({ ...activity,
+        id: `${id}-activity-${index + 1}`, employeeId: id, dateStr: vacancy.dateStr })),
+      createdBy: selectedCarePersona.name, handledBy: 'Central bemanning',
+    };
+    setResourceNeeds(current => [...current, need]);
+    addResourceNeedActivity(id, {
+      type: 'status', author: selectedCarePersona.name, initials: initialsFromName(selectedCarePersona.name), time: 'Just nu',
+      text: 'Vakans skapades', detail: `${careWorkplace(id, vacancy.unitId)} · ${vacancy.role} · ${vacancy.dateStr} · ${vacancy.shift.start}–${vacancy.shift.end}`,
+    });
+    draftActivities.forEach(activity => addResourceNeedActivity(id, activity));
+    setNewVacancyUnitId(null);
+    setResourceNeedDetail(need);
+    if (afterCreateAction) {
+      const action = getResourceNeedActions(need).find(item => item.id === afterCreateAction);
+      if (action) setPendingNewCareAction({ needId: id, action });
+    }
+  }, [addResourceNeedActivity, careAccessibleUnitIds, careCanAssess, careOrganisation, selectedCarePersona.name]);
+  const openNeedComment = useCallback((needIds: string[]) => {
+    const selected = new Set(needIds);
+    const eligible = resourceNeeds.filter(need => selected.has(need.id) && need.status !== 'Borttaget'
+      && (!careOrganisation || careAccessibleUnitIds.has(careItemUnitId(need) ?? '')));
+    if (eligible.length === 0) return;
+    setCommentNeedIds(eligible.map(need => need.id));
+    setCommentText('');
+  }, [careAccessibleUnitIds, careOrganisation, resourceNeeds]);
+  const submitNeedComment = useCallback(() => {
+    const comment = commentText.trim();
+    if (!comment || commentNeedIds.length === 0) return;
+    commentNeedIds.forEach(needId => addResourceNeedActivity(needId, {
+      type: 'message', author: careOrganisation ? selectedCarePersona.name : 'Du',
+      initials: careOrganisation ? initialsFromName(selectedCarePersona.name) : 'JV',
+      time: 'Just nu', text: comment, isCurrentUser: true,
+    }));
+    setCommentNeedIds([]);
+    setCommentText('');
+  }, [addResourceNeedActivity, careOrganisation, commentNeedIds, commentText, selectedCarePersona.name]);
   const updateLinkedNeedAfterBooking = useCallback((order: ResourceOrder, substituteId: string, substituteName: string) => {
     const needId = order.id.startsWith('resource-order-') ? order.id.slice('resource-order-'.length) : '';
     const need = resourceNeeds.find(item => item.id === needId);
@@ -3839,27 +4546,22 @@ export const Schema = ({
       ...current,
       [passKey]: [...(current[passKey] ?? []), newActivity],
     }));
-    if (activity.type === 'message' && activity.author !== 'Du' && !activity.isCurrentUser) {
+    if (isConversationMessage(activity) && activity.author !== 'Du' && !activity.isCurrentUser) {
       const separatorIndex = passKey.lastIndexOf('|');
       const personId = separatorIndex >= 0 ? passKey.slice(0, separatorIndex) : '';
-      const dateStr = separatorIndex >= 0 ? passKey.slice(separatorIndex + 1) : '';
-      const need = resourceNeeds.find(item => item.personId === personId && item.dateStr === dateStr && item.status !== 'Borttaget');
-      const order = resourceOrders.find(item => item.personId === personId && item.dateStr === dateStr);
       markMessageEntitiesUnread([
         `pass:${passKey}`,
         ...(personId ? [`person:${personId}`] : []),
-        ...(need ? [`need:${need.id}`] : []),
-        ...(order ? [`order:${order.id}`] : []),
       ]);
     }
-  }, [markMessageEntitiesUnread, resourceNeeds, resourceOrders]);
+  }, [markMessageEntitiesUnread]);
   const addPersonActivity = useCallback((personId: string, activity: Omit<CaseActivity, 'id'>) => {
     const newActivity = { ...activity, id: Date.now() + Math.floor(Math.random() * 1000) };
     setPersonActivities(current => ({
       ...current,
       [personId]: [...(current[personId] ?? []), newActivity],
     }));
-    if (activity.type === 'message' && activity.author !== 'Du' && !activity.isCurrentUser) markMessageEntitiesUnread([`person:${personId}`]);
+    if (isConversationMessage(activity) && activity.author !== 'Du' && !activity.isCurrentUser) markMessageEntitiesUnread([`person:${personId}`]);
   }, [markMessageEntitiesUnread]);
   const addSubstituteActivity = useCallback((substituteId: string, activity: Omit<CaseActivity, 'id'>) => {
     const newActivity = { ...activity, id: Date.now() + Math.floor(Math.random() * 1000) };
@@ -3867,7 +4569,7 @@ export const Schema = ({
       ...current,
       [substituteId]: [...(current[substituteId] ?? []), newActivity],
     }));
-    if (activity.type === 'message' && activity.author !== 'Du' && !activity.isCurrentUser) markMessageEntitiesUnread([`substitute:${substituteId}`]);
+    if (isConversationMessage(activity) && activity.author !== 'Du' && !activity.isCurrentUser) markMessageEntitiesUnread([`substitute:${substituteId}`]);
   }, [markMessageEntitiesUnread]);
   const scheduleCandidateReply = useCallback((order: ResourceOrder, needId?: string) => {
     const firstInvite = order.invitedSubstitutes[0];
@@ -3905,10 +4607,23 @@ export const Schema = ({
   const [detailState, setDetailState] = useState<DetailState | null>(null);
   const [personDetailId, setPersonDetailId] = useState<string | null>(null);
   const [personDetailDate, setPersonDetailDate] = useState('');
+  useEffect(() => {
+    if (!careOrganisation) return;
+    setDetailState(null);
+    setPersonDetailId(null);
+    setResourceNeedDetail(null);
+    setOrderDetail(null);
+    setSubstituteDetailState(null);
+    setSubPanelOpen(false);
+    setSubPanelState(null);
+    setConfirmState(null);
+    setOpenRequestState(null);
+    setResourceOrderDialogState(null);
+  }, [careOrganisation, selectedCarePersona.id]);
 
   // ── Context menu ──
   const [absenceVersion, setAbsenceVersion] = useState(0);
-  const [contextActions, setContextActions] = useState<ContextAction[]>(() => getContextActions('vacant', resourceNeedPrototype, false));
+  const [contextActions, setContextActions] = useState<ContextAction[]>(() => getContextActions('vacant', resourceNeedPrototype, false, false, careOrganisation));
   const [personContextId, setPersonContextId] = useState<string | null>(null);
   const [organisationMenu, setOrganisationMenu] = useState<OrganisationGroup | null>(null);
   const [organisationSettings, setOrganisationSettings] = useState<OrganisationGroup | null>(null);
@@ -4139,7 +4854,7 @@ export const Schema = ({
         const remainingPass = remainingPasses.find(pass => pass.id === ctxRef.current?.personId && pass.dateStr === ctxRef.current?.dateStr);
         const isAssigned = fills.some(fill => `${fill.personId}|${fill.dateStr}` === passKey)
           || Boolean(remainingPass?.assignedSubstituteId);
-        let actions = getContextActions(ctxRef.current.type, resourceNeedPrototype, isAssigned, Boolean(remainingPass));
+        let actions = getContextActions(ctxRef.current.type, resourceNeedPrototype, isAssigned, Boolean(remainingPass), careOrganisation);
         let cellActivities: ScheduleActivity[] = [];
         try {
           const parsedActivities: unknown = JSON.parse(el.dataset.activities ?? '[]');
@@ -4157,6 +4872,10 @@ export const Schema = ({
         if (ctxRef.current.dateStr < TODAY_STR) {
           actions = actions.map(action => ({ ...action, disabled: action.id !== 'show-details' }));
         }
+        if (careOrganisation) actions = actions.filter(action => action.id === 'show-details'
+          || (careCanAssess && ['primary', 'make-vacancy', 'create-absence'].includes(action.id))
+          || ((careCanManage || careCanStaff) && action.id === 'order-resource')
+          || (careCanStaff && ['find-substitute', 'find-activity-substitute', 'assign-direct'].includes(action.id)));
         setContextActions(actions);
       } else {
         ctxRef.current = null;
@@ -4164,11 +4883,17 @@ export const Schema = ({
     };
     document.addEventListener('contextmenu', onCtx, true);
     return () => document.removeEventListener('contextmenu', onCtx, true);
-  }, [activityFills, fills, remainingPasses, resourceNeedPrototype]);
+  }, [activityFills, careCanAssess, careCanManage, careCanStaff, careOrganisation, fills, remainingPasses, resourceNeedPrototype]);
 
   // ── Employees ──
   const employees = useMemo<ScheduleEmployee[]>(() =>
-    persons.map((p, index) => {
+    careOrganisation ? CARE_PEOPLE.filter(person => !person.poolKind).map(person => {
+      const unit = CARE_UNIT_BY_ID.get(person.unitId)!;
+      return { id: person.id, name: person.name, role: person.role,
+        organisation: `${unit.name}, ${CARE_REGION_LABELS.get(unit.region)}, Omsorgsförvaltningen`,
+        department: unit.name, team: unit.kind, teamId: unit.id, unitId: unit.id,
+        service: unit.service, region: unit.region, fmgGroup: unit.kind };
+    }) : persons.map((p, index) => {
       const emp = getActiveEmployment(p.id) ?? p.employments[0];
       const departmentIndex = selectedOrganisation === 'clinic' ? Math.floor(index / 10) : Math.floor(index / 5);
       const teamIndex = selectedOrganisation === 'clinic' ? Math.floor((index % 10) / 5) : 0;
@@ -4200,9 +4925,16 @@ export const Schema = ({
         fmgGroup:   emp?.fmgGroup ?? '—',
       };
     }),
-  [alwaysShowResourceNeeds, selectedOrganisation]);
+  [alwaysShowResourceNeeds, careOrganisation, selectedOrganisation]);
 
   const getScheduleShift = useCallback((personId: string, date: Date, passFilter: string): Shift | null => {
+    if (careOrganisation) {
+      const key = `${personId}|${toDateStr(date)}`;
+      const override = RUNTIME_SHIFT_OVERRIDES[key];
+      const shift = override ?? getCareScheduleShift(personId, date);
+      if (!shift || (passFilter !== 'alla' && shift.type !== PASS_TO_SHIFT[passFilter])) return null;
+      return shift;
+    }
     if (alwaysShowResourceNeeds) {
       const key = `${personId}|${toDateStr(date)}`;
       if (RUNTIME_ABSENCE_SHIFTS[key] || RUNTIME_SHIFT_OVERRIDES[key]) return getCellShift(personId, date, passFilter);
@@ -4224,17 +4956,58 @@ export const Schema = ({
       return { type: 'day', start: '07:00', end: '17:00' };
     }
     return getCellShift(personId, date, passFilter);
-  }, [alwaysShowResourceNeeds, employees, persons, selectedOrganisation]);
+  }, [alwaysShowResourceNeeds, careOrganisation, employees, persons, selectedOrganisation]);
+  const scheduleSeriesTarget = (personId: string, dateStr: string): PassSeriesTarget | null => {
+    if (!careOrganisation || dateStr < TODAY_STR) return null;
+    const person = employees.find(item => item.id === personId);
+    const unitId = CARE_STAFF_POSITION.get(personId)?.unitId;
+    const shift = getScheduleShift(personId, parseDate(dateStr), 'alla');
+    const key = `${personId}|${dateStr}`;
+    const need = resourceNeeds.find(item => item.personId === personId && item.dateStr === dateStr && item.status !== 'Borttaget');
+    if (!person || !unitId || !shift || !careAccessibleUnitIds.has(unitId)
+      || fills.some(fill => fill.personId === personId && fill.dateStr === dateStr)
+      || !((need?.status === 'Öppet' && !need.workflowStatus) || RUNTIME_ABSENCE_SHIFTS[key] || vacancyKeys.includes(key))
+      || resourceOrders.some(order => order.personId === personId && order.dateStr === dateStr && order.status !== 'Avbruten')) return null;
+    return { personId, personName: person.name, role: person.role, unitId, dateStr, shift,
+      needId: need?.id, source: need?.source ?? (RUNTIME_ABSENCE_SHIFTS[key] ? 'frånvaro' : careOrganisation ? 'pass' : 'vakans'),
+      reason: need?.reason ?? RUNTIME_ABSENCE_REASONS[key] };
+  };
+  const handleScheduleSeriesClick = (event: React.MouseEvent, personId: string, dateStr: string) => {
+    const target = scheduleSeriesTarget(personId, dateStr);
+    if (!target) { if (!event.ctrlKey && !event.shiftKey) setSelectedSeriesPassKeys([]); return false; }
+    const key = `${personId}|${dateStr}`;
+    if (event.shiftKey && seriesAnchorRef.current?.personId === personId) {
+      const anchor = seriesAnchorRef.current.dateStr;
+      const start = anchor < dateStr ? anchor : dateStr;
+      const end = anchor > dateStr ? anchor : dateStr;
+      const range = columns.filter(column => toDateStr(column.date) >= start && toDateStr(column.date) <= end)
+        .flatMap(column => scheduleSeriesTarget(personId, toDateStr(column.date)) ? [`${personId}|${toDateStr(column.date)}`] : []);
+      setSelectedSeriesPassKeys(current => event.ctrlKey ? Array.from(new Set([...current, ...range])) : range);
+      return true;
+    }
+    seriesAnchorRef.current = { personId, dateStr };
+    if (event.ctrlKey || event.metaKey) {
+      setSelectedSeriesPassKeys(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key]);
+      return true;
+    }
+    setSelectedSeriesPassKeys([]);
+    return false;
+  };
+  const openSelectedScheduleSeries = () => openPassSeries(selectedSeriesPassKeys.flatMap(key => {
+    const divider = key.lastIndexOf('|');
+    const target = scheduleSeriesTarget(key.slice(0, divider), key.slice(divider + 1));
+    return target ? [target] : [];
+  }));
   const getCellActivities = useCallback((personId: string, date: Date) => {
     if (alwaysShowResourceNeeds) {
       const shift = getScheduleShift(personId, date, 'alla');
-      return shift ? getHospitalActivities(personId, date, shift) : [];
+      return shift ? getHospitalActivities(personId, date, shift, careOrganisation ? CARE_ACTIVITY_TYPES : HOSPITAL_ACTIVITY_TYPES) : [];
     }
     if (!isActivityTimelineScenario) return [];
     return getPreschoolActivities(personId, persons.findIndex(person => person.id === personId), date);
-  }, [alwaysShowResourceNeeds, getScheduleShift, isActivityTimelineScenario, persons]);
+  }, [alwaysShowResourceNeeds, careOrganisation, getScheduleShift, isActivityTimelineScenario, persons]);
   useEffect(() => {
-    if (!resourceNeedPrototype) return;
+    if (!resourceNeedPrototype || careOrganisation) return;
     const seededNeedEntries = Object.entries(RUNTIME_ABSENCE_REASONS)
       .filter(([key]) => INITIAL_RESOURCE_NEED_KEYS.has(key));
     const seededNeedKeys = seededNeedEntries.map(([key]) => key);
@@ -4286,7 +5059,7 @@ export const Schema = ({
       });
       return changed ? next : current;
     });
-  }, [employees, getCellActivities, getScheduleShift, resourceNeedPrototype]);
+  }, [careOrganisation, employees, getCellActivities, getScheduleShift, resourceNeedPrototype]);
 
 
 
@@ -4316,7 +5089,9 @@ export const Schema = ({
   }, [columns, viewStart, period, selectedOrganisation]);
   const viewColumnWidth = hasActivityTimeline && viewType === 'month-columns' ? 130 : VIEW_COLUMN_WIDTH[viewType];
   const scheduleTableMinWidth = EMPLOYEE_COLUMN_WIDTH + viewColumnWidth * columns.length;
-  const scenarioSubstituteCandidates = useMemo(() => alwaysShowResourceNeeds
+  const scenarioSubstituteCandidates = useMemo(() => careOrganisation ? CARE_SUBSTITUTE_CANDIDATES.map(candidate => ({
+    ...candidate, competencies: getEmployeeCompetencies(candidate.role),
+  })) : alwaysShowResourceNeeds
     ? SUBSTITUTE_CANDIDATES.map(candidate => ({
         ...candidate,
         competencies: [...new Set([
@@ -4333,7 +5108,7 @@ export const Schema = ({
             ? ['Omvårdnad', 'Läkemedelshantering', 'Dokumentation']
             : ['Basal omvårdnad', 'Förflyttning', 'Dokumentation'],
         })),
-  [alwaysShowResourceNeeds, selectedOrganisation]);
+  [alwaysShowResourceNeeds, careOrganisation, selectedOrganisation]);
   const internalSubstituteCandidates = useMemo<SubstituteCandidate[]>(() => isActivityTimelineScenario
     ? employees.map((employee, index) => {
         const isPoolEmployee = POOL_PERSON_INDICES.has(index);
@@ -4370,13 +5145,15 @@ export const Schema = ({
   }, [alwaysShowResourceNeeds, employees, getCellActivities, isActivityTimelineScenario, subPanelState]);
   const candidatePanelTargetUnitId = useMemo(() => {
     if (!alwaysShowResourceNeeds || !subPanelState) return undefined;
+    if (careOrganisation) return subPanelState.targetUnit
+      || employees.find(employee => employee.id === subPanelState.personId)?.unitId;
     const unitFromState = HOSPITAL_ORGANISATION.departments.find(department =>
       department.id === subPanelState.targetUnit || department.label === subPanelState.targetUnit,
     );
     if (unitFromState) return unitFromState.id;
     const targetEmployee = employees.find(employee => employee.id === subPanelState.personId);
     return HOSPITAL_ORGANISATION.departments.find(department => department.label === targetEmployee?.department)?.id;
-  }, [alwaysShowResourceNeeds, employees, subPanelState]);
+  }, [alwaysShowResourceNeeds, careOrganisation, employees, subPanelState]);
   const scenarioCandidateAvailabilityOverrides = useMemo<SubstituteAvailabilityOverrides>(() => {
     if (!isSchoolScenario(selectedOrganisation)) return {};
     const overrides: SubstituteAvailabilityOverrides = {};
@@ -4602,6 +5379,39 @@ export const Schema = ({
     return bookings;
   }, [activityFills, alwaysShowResourceNeeds, columns, employees, fills, getCellActivities, getScheduleShift, isActivityTimelineScenario, remainingPasses, resourceNeeds, resourceOrders]);
 
+  const findSeriesCandidates = useCallback((targets: PassSeriesTarget[]): SubstituteCandidate[] => {
+    if (targets.length === 0 || targets.some(target => target.unitId !== targets[0].unitId || target.role !== targets[0].role)) return [];
+    const ordered = [...targets].sort((a, b) => seriesShiftBounds(a.dateStr, a.shift).start - seriesShiftBounds(b.dateStr, b.shift).start);
+    return panelCandidates.filter(candidate => {
+      if (candidate.role !== ordered[0].role) return false;
+      const bookings = [...(candidateBookings[candidate.id] ?? [])];
+      for (const target of ordered) {
+        const bounds = seriesShiftBounds(target.dateStr, target.shift);
+        const conflicts = bookings.some(booking => {
+          const existing = seriesShiftBounds(booking.dateStr, { type: target.shift.type, start: booking.start, end: booking.end });
+          return bounds.start < existing.end + 11 * 60 && existing.start < bounds.end + 11 * 60;
+        });
+        if (!getAvailableSubs(target.shift, parseDate(target.dateStr), 0, effectiveAvailabilityOverrides, substituteAbsences, [candidate]).length
+          || conflicts || candidateHasRestConflict(candidate.id, parseDate(target.dateStr), target.shift, bookings)) return false;
+        bookings.push({ dateStr: target.dateStr, start: target.shift.start, end: target.shift.end, personId: target.personId });
+      }
+      return true;
+    }).sort((a, b) => {
+      const date = parseDate(ordered[0].dateStr);
+      return candidateRankScore(b, date, ordered[0].shift, effectiveAvailabilityOverrides, substituteAbsences)
+        - candidateRankScore(a, date, ordered[0].shift, effectiveAvailabilityOverrides, substituteAbsences);
+    });
+  }, [candidateBookings, effectiveAvailabilityOverrides, panelCandidates, substituteAbsences]);
+  const seriesCandidates = useMemo(() => findSeriesCandidates(seriesTargets ?? []), [findSeriesCandidates, seriesTargets]);
+
+  const openPassSeries = useCallback((targets: PassSeriesTarget[]) => {
+    const unique = Array.from(new Map(targets.map(target => [`${target.personId}|${target.dateStr}`, target])).values())
+      .sort((a, b) => seriesShiftBounds(a.dateStr, a.shift).start - seriesShiftBounds(b.dateStr, b.shift).start);
+    if (unique.length === 0) return;
+    setSeriesCandidateId('');
+    setSeriesTargets(unique);
+  }, []);
+
   const isCandidateBookingRelatedToSchedule = (personId: string, dateStr: string) => {
     if (highlightedCandidateId) {
       return (candidateBookings[highlightedCandidateId] ?? []).some(booking => booking.personId === personId && booking.dateStr === dateStr);
@@ -4646,7 +5456,7 @@ export const Schema = ({
   const passDetailKey = detailState ? `${detailState.empId}|${detailState.dateStr}` : '';
   const passDetailAssignmentFailure = detailState ? assignmentFailures[passDetailKey] : undefined;
   const passDetailResourceNeed = resourceNeedPrototype && detailState
-    ? resourceNeeds.find(need => need.personId === detailState.empId && need.dateStr === detailState.dateStr && need.status !== 'Borttaget')
+    ? resourceNeeds.find(need => need.personId === detailState.empId && (need.sourceDateStr ?? need.dateStr) === detailState.dateStr && need.status !== 'Borttaget')
     : undefined;
   const passDetailResourceNeedOrder = passDetailResourceNeed
     ? resourceOrders.find(order => order.id === `resource-order-${passDetailResourceNeed.id}`)
@@ -4690,7 +5500,9 @@ export const Schema = ({
     : passDetailAssignmentFailure ? 'Kunde inte tillsättas'
       : passDetailResourceNeedOrder?.status ?? passDetailResourceNeed?.workflowStatus ?? passDetailResourceNeed?.status
         ?? (detailState.color === 'vacant'
-          ? isAkutShift(detailState.empId, detailState.dateStr, selectedOrganisation) ? 'Akut vakans' : 'Vakans'
+          ? careOrganisation && RUNTIME_ABSENCE_SHIFTS[`${detailState.empId}|${detailState.dateStr}`]
+            ? 'Frånvaro'
+            : isAkutShift(detailState.empId, detailState.dateStr, selectedOrganisation) ? 'Akut vakans' : 'Vakans'
           : detailState.color === 'absence' ? 'Frånvaro'
             : detailState.color === 'filled' ? 'Tillsatt'
               : detailState.color === 'ordered' ? 'Beställd'
@@ -4702,7 +5514,7 @@ export const Schema = ({
     ? 'absence'
     : detailState?.color === 'vacant' || passDetailRemainingPass ? 'vacant' : 'normal';
   const passDetailContextActions = detailState && detailState.color !== 'past'
-    ? getContextActions(passDetailContextType, resourceNeedPrototype, Boolean(passDetailAssignedFill || passDetailRemainingPass?.assignedSubstituteId), Boolean(passDetailRemainingPass))
+    ? getContextActions(passDetailContextType, resourceNeedPrototype, Boolean(passDetailAssignedFill || passDetailRemainingPass?.assignedSubstituteId), Boolean(passDetailRemainingPass), careOrganisation)
       .filter(action => action.id !== 'show-details')
     : [];
   const passDetailSchedule = useMemo<EmployeeDaySchedule | undefined>(() => {
@@ -4842,8 +5654,8 @@ export const Schema = ({
   useEffect(() => {
     if (!resourceNeedDetail) return;
     const order = resourceOrders.find(item => item.id === `resource-order-${resourceNeedDetail.id}`);
-    const keys = [`need:${resourceNeedDetail.id}`];
-    if (order) keys.push(`order:${order.id}`, `pass:${order.personId}|${order.dateStr}`, `person:${order.personId}`);
+    const keys = [`need:${resourceNeedDetail.id}`, `pass:${resourceNeedDetail.personId}|${resourceNeedDetail.dateStr}`, `person:${resourceNeedDetail.personId}`];
+    if (order) keys.push(`order:${order.id}`);
     markMessageEntitiesRead(keys);
   }, [markMessageEntitiesRead, orderActivities, resourceNeedActivities, resourceNeedDetail?.id, resourceOrders]);
 
@@ -4877,7 +5689,19 @@ export const Schema = ({
 
   const filteredEmployees = useMemo(() => {
     let list = employees;
-    if (selectedGroups.length > 0 && !selectedGroups.includes('alla')) {
+    if (careOrganisation) {
+      const scopes = selectedGroups.filter(id => id.startsWith('care:'));
+      const effectiveScopes = scopes.length ? scopes : [CARE_ALL_GROUP_ID];
+      const services = effectiveScopes.filter(scope => scope.startsWith('care:service:'));
+      const regions = effectiveScopes.filter(scope => scope.startsWith('care:region:') || scope === 'care:outer');
+      const units = effectiveScopes.filter(scope => scope.startsWith('care:unit:'));
+      list = list.filter(employee => employee.unitId && careAccessibleUnitIds.has(employee.unitId)
+        && (services.length === 0 || services.includes(`care:service:${employee.service}`))
+        && (regions.length === 0 || regions.includes(`care:region:${employee.region}`)
+          || (regions.includes('care:outer') && (employee.region === 'ytter-vast' || employee.region === 'ytter-ost')))
+        && (units.length === 0 || units.includes(`care:unit:${employee.unitId}`)));
+    }
+    if (!careOrganisation && selectedGroups.length > 0 && !selectedGroups.includes('alla')) {
       if (alwaysShowResourceNeeds) {
         const selectedDepartments = selectedGroups.filter(id => id.startsWith('hospital:department:')).map(id => id.slice('hospital:department:'.length));
         const selectedTeams = selectedGroups.filter(id => id.startsWith('hospital:team:')).map(id => id.slice('hospital:team:'.length));
@@ -4933,7 +5757,7 @@ export const Schema = ({
       );
     }
     return list;
-  }, [alwaysShowResourceNeeds, employees, selectedGroups, textFilter, showVacancies, showAbsences, showResourceNeeds, periodDates, absenceVersion, columns, fills, vacancyKeys, resourceNeedPrototype, resourceNeeds]);
+  }, [alwaysShowResourceNeeds, careOrganisation, careAccessibleUnitIds, employees, selectedGroups, textFilter, showVacancies, showAbsences, showResourceNeeds, periodDates, absenceVersion, columns, fills, vacancyKeys, resourceNeedPrototype, resourceNeeds]);
 
   const availablePassTypes = useMemo(() => {
     if (!alwaysShowResourceNeeds) return PASS_TYPES.filter(pass => pass.id !== 'alla').map(pass => pass.id);
@@ -4961,6 +5785,18 @@ export const Schema = ({
   }, 0);
 
   const availableGroups = useMemo(() => {
+    if (careOrganisation) {
+      const services = [...new Set(careAccessibleUnits.map(unit => unit.service))];
+      return [
+        { id: CARE_ALL_GROUP_ID, label: 'Alla medarbetare', category: 'team' as const },
+        ...services.map(service => ({ id: `care:service:${service}`, label: `Verksamhet · ${CARE_SERVICE_LABELS[service]}`, category: 'department' as const })),
+        ...(careAccessibleUnits.some(unit => unit.region === 'ytter-vast' || unit.region === 'ytter-ost')
+          ? [{ id: 'care:outer', label: 'Område · Ytterområden', category: 'department' as const }] : []),
+        ...CARE_REGIONS.filter(region => careAccessibleUnits.some(unit => unit.region === region.id)).map(region =>
+          ({ id: `care:region:${region.id}`, label: `Område · ${region.label}`, category: 'department' as const })),
+        ...careAccessibleUnits.map(unit => ({ id: `care:unit:${unit.id}`, label: `Enhet · ${unit.name} (${CARE_REGION_LABELS.get(unit.region)})`, category: 'team' as const })),
+      ];
+    }
     if (alwaysShowResourceNeeds) {
       const hospitalRoles = [...new Set<string>(employees.map(employee => employee.role))].sort((a, b) => a.localeCompare(b, 'sv'));
       return [
@@ -4981,12 +5817,35 @@ export const Schema = ({
       { id:'alla', label:'Alla medarbetare', category:'team' as const },
       ...ALL_GROUPS.filter(g => g.id !== 'alla' && (!isSchoolScenario(selectedOrganisation) || g.category !== 'team')),
     ];
-  }, [alwaysShowResourceNeeds, employees, selectedOrganisation]);
+  }, [alwaysShowResourceNeeds, careAccessibleUnits, careOrganisation, employees, selectedOrganisation]);
 
   // Each activity is a real staffing focus beneath a team, rather than a shift or absence.
   const organisationGroups = useMemo(() => {
     const ids = filteredEmployees.map(employee => employee.id);
     const visibleIds = new Set(ids);
+    if (careOrganisation) {
+      const visibleUnits = careAccessibleUnits.filter(unit => filteredEmployees.some(employee => employee.unitId === unit.id));
+      const groups: OrganisationGroup[] = [{ id: CARE_ORGANISATION_ID, label: 'Omsorgsförvaltningen', kind: 'clinic', personIds: ids, depth: 0 }];
+      [...new Set(visibleUnits.map(unit => unit.service))].forEach(service => {
+        const serviceId = `care-service-${service}`;
+        const serviceUnits = visibleUnits.filter(unit => unit.service === service);
+        groups.push({ id: serviceId, label: CARE_SERVICE_LABELS[service], kind: 'department', parentId: CARE_ORGANISATION_ID,
+          personIds: filteredEmployees.filter(employee => employee.service === service).map(employee => employee.id), depth: 1 });
+        if (serviceUnits.some(unit => unit.region === 'ytter-vast' || unit.region === 'ytter-ost')) groups.push({
+          id: `${serviceId}-ytter`, label: 'Ytterområden', kind: 'department', parentId: serviceId,
+          personIds: filteredEmployees.filter(employee => employee.service === service && (employee.region === 'ytter-vast' || employee.region === 'ytter-ost')).map(employee => employee.id), depth: 2,
+        });
+        CARE_REGIONS.filter(region => serviceUnits.some(unit => unit.region === region.id)).forEach(region => {
+          const regionId = `${serviceId}-${region.id}`;
+          const outer = region.id === 'ytter-vast' || region.id === 'ytter-ost';
+          groups.push({ id: regionId, label: region.label, kind: 'department', parentId: outer ? `${serviceId}-ytter` : serviceId,
+            personIds: filteredEmployees.filter(employee => employee.service === service && employee.region === region.id).map(employee => employee.id), depth: outer ? 3 : 2 });
+          serviceUnits.filter(unit => unit.region === region.id).forEach(unit => groups.push({ id: unit.id, label: unit.name,
+            kind: 'team', parentId: regionId, personIds: filteredEmployees.filter(employee => employee.unitId === unit.id).map(employee => employee.id), depth: outer ? 4 : 3 }));
+        });
+      });
+      return groups;
+    }
     const members = (start: number, end: number) => employees.slice(start, end).map(employee => employee.id).filter(id => visibleIds.has(id));
     const root = alwaysShowResourceNeeds
       ? { id: HOSPITAL_ORGANISATION.id, label: HOSPITAL_ORGANISATION.label }
@@ -5046,12 +5905,26 @@ export const Schema = ({
       });
     }
     return result;
-  }, [alwaysShowResourceNeeds, employees, filteredEmployees, isActivityTimelineScenario, selectedOrganisation]);
+  }, [alwaysShowResourceNeeds, careAccessibleUnits, careOrganisation, employees, filteredEmployees, isActivityTimelineScenario, selectedOrganisation]);
 
   const resourceBoardOrgOptions = useMemo<ResourceBoardOrgOption[]>(() => {
     const allPersonIds = employees.map(employee => employee.id);
     const options: ResourceBoardOrgOption[] = [];
-    if (alwaysShowResourceNeeds) {
+    if (careOrganisation) {
+      const accessibleEmployees = employees.filter(employee => employee.unitId && careAccessibleUnitIds.has(employee.unitId));
+      const addCareOption = (id: string, label: string, level: ResourceBoardOrgLevel, unitIds: string[]) => options.push({
+        id, label, level, unitIds,
+        personIds: accessibleEmployees.filter(employee => employee.unitId && unitIds.includes(employee.unitId)).map(employee => employee.id),
+      });
+      addCareOption(CARE_ORGANISATION_ID, 'Omsorgsförvaltningen', 'organisation', careAccessibleUnits.map(unit => unit.id));
+      [...new Set(careAccessibleUnits.map(unit => unit.service))].forEach(service => addCareOption(`care-service-${service}`,
+        CARE_SERVICE_LABELS[service], 'department', careAccessibleUnits.filter(unit => unit.service === service).map(unit => unit.id)));
+      if (careAccessibleUnits.some(unit => unit.region === 'ytter-vast' || unit.region === 'ytter-ost')) addCareOption('care-region-ytter',
+        'Ytterområden', 'department', careAccessibleUnits.filter(unit => unit.region === 'ytter-vast' || unit.region === 'ytter-ost').map(unit => unit.id));
+      CARE_REGIONS.filter(region => careAccessibleUnits.some(unit => unit.region === region.id)).forEach(region => addCareOption(`care-region-${region.id}`,
+        region.label, 'department', careAccessibleUnits.filter(unit => unit.region === region.id).map(unit => unit.id)));
+      careAccessibleUnits.forEach(unit => addCareOption(unit.id, unit.name, 'team', [unit.id]));
+    } else if (alwaysShowResourceNeeds) {
       options.push({ id: HOSPITAL_ORGANISATION.id, label: HOSPITAL_ORGANISATION.label, level: 'organisation', personIds: allPersonIds });
       HOSPITAL_ORGANISATION.departments.forEach(department => {
         const departmentEmployees = employees.filter(employee => employee.department === department.label);
@@ -5091,18 +5964,18 @@ export const Schema = ({
       });
     }
     return options;
-  }, [alwaysShowResourceNeeds, employees, selectedOrganisation]);
+  }, [alwaysShowResourceNeeds, careAccessibleUnitIds, careAccessibleUnits, careOrganisation, employees, selectedOrganisation]);
   const resourceBoardActivityKinds = useMemo<ActivityKind[]>(() =>
-    hasActivityTimeline ? Object.keys(alwaysShowResourceNeeds ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES) as ActivityKind[] : [],
-  [alwaysShowResourceNeeds, hasActivityTimeline]);
+    hasActivityTimeline ? Object.keys(careOrganisation ? CARE_ACTIVITY_TYPES : alwaysShowResourceNeeds ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES) as ActivityKind[] : [],
+  [alwaysShowResourceNeeds, careOrganisation, hasActivityTimeline]);
 
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const lastFeedbackPeriodRef = useRef<PeriodType>(period);
   useEffect(() => {
-    setSelectedGroups([]);
+    setSelectedGroups(careOrganisation && defaultCareGroupId ? [defaultCareGroupId] : []);
     setSelectedPass('alla');
     setCollapsedGroups([]);
-  }, [selectedOrganisation]);
+  }, [careOrganisation, defaultCareGroupId, selectedCarePersona.id, selectedOrganisation]);
   useEffect(() => {
     if (feedbackViewParts && lastFeedbackPeriodRef.current === period) return;
     lastFeedbackPeriodRef.current = period;
@@ -5131,6 +6004,7 @@ export const Schema = ({
   };
 
   const poolPeopleInGroup = (group: OrganisationGroup) => {
+    if (careOrganisation) return 0;
     const dates = columns.map(column => column.date);
     return group.personIds.filter(personId => {
       const index = employees.findIndex(employee => employee.id === personId);
@@ -5162,7 +6036,7 @@ export const Schema = ({
             if (RUNTIME_ABSENCE_SHIFTS[`${id}|${toDateStr(date)}`]) absent += 1;
             else present += 1;
           }
-          if ((!isSchoolScenario(selectedOrganisation) || !isWknd(date)) && hasPoolDuty(employees.findIndex(employee => employee.id === id), date)) pool += 1;
+          if (!careOrganisation && (!isSchoolScenario(selectedOrganisation) || !isWknd(date)) && hasPoolDuty(employees.findIndex(employee => employee.id === id), date)) pool += 1;
         }
       });
       const total = Math.max(1, present + absent);
@@ -5177,7 +6051,7 @@ export const Schema = ({
         if (RUNTIME_ABSENCE_SHIFTS[`${id}|${ds}`]) absent += 1;
         else present += 1;
       }
-      if (hasPoolDuty(employees.findIndex(employee => employee.id === id), col.date)) pool += 1;
+      if (!careOrganisation && hasPoolDuty(employees.findIndex(employee => employee.id === id), col.date)) pool += 1;
     });
     const total = Math.max(1, personIds.length);
     return { present, absent, pool, presentWidth: `${present / total * 100}%`, absentWidth: `${absent / total * 100}%` };
@@ -5205,19 +6079,20 @@ export const Schema = ({
           <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-org-label-cell" label={`Fler åtgärder för ${group.label}`} />
         </td>
         {columns.map((col, index) => {
-          if (alwaysShowResourceNeeds) {
+          if (alwaysShowResourceNeeds && !careOrganisation) {
             return <td key={index} className={['schema-day-cell', 'schema-org-summary-cell', 'schema-hospital-organisation-empty', col.isWeekend ? 'schema-weekend-cell' : '', toDateStr(col.date) === TODAY_STR ? 'schema-today-col' : ''].filter(Boolean).join(' ')} aria-hidden="true" />;
           }
           const summary = renderPresenceCell(group.personIds, col);
+          const coverageTarget = careOrganisation ? summary.present + summary.absent : group.personIds.length;
           const belowMinimum = !hideMinimumStaffing && teamBelowMinimum(group, col);
           const pastOrganisationCell = resourceNeedPrototype && toDateStr(col.date) < TODAY_STR;
           return (
             <td key={index} className={['schema-day-cell', 'schema-org-summary-cell', col.isWeekend ? 'schema-weekend-cell' : '', toDateStr(col.date) === TODAY_STR ? 'schema-today-col' : '', pastOrganisationCell ? 'schema-org-past-cell' : '', belowMinimum ? 'schema-org-under-minimum' : ''].filter(Boolean).join(' ')} title={belowMinimum ? 'Ett eller flera team ligger under minimibemanning' : undefined}>
               {useAlternativeOrganisationVisualization ? (
                 <div className="schema-org-coverage-content" aria-label={`${summary.present} på plats, ${summary.absent} frånvarande, ${summary.pool} i pool`}>
-                  <div className="schema-org-coverage-numbers" aria-label={`${summary.present} av ${group.personIds.length} på plats`}>
-                    <span className={summary.present < group.personIds.length ? 'schema-org-coverage-present-missing' : 'schema-org-coverage-present'}>{summary.present}</span>
-                    <span className="schema-org-coverage-target">{group.personIds.length}</span>
+                  <div className="schema-org-coverage-numbers" aria-label={`${summary.present} av ${coverageTarget} på plats`}>
+                    <span className={summary.present < coverageTarget ? 'schema-org-coverage-present-missing' : 'schema-org-coverage-present'}>{summary.present}</span>
+                    <span className="schema-org-coverage-target">{coverageTarget}</span>
                   </div>
                   <span className="schema-org-coverage-label">på plats / börvärde</span>
                 </div>
@@ -5250,16 +6125,42 @@ export const Schema = ({
     | { type: 'employee'; employee: typeof employees[number] }
     | { type: 'remaining-pass'; pass: RemainingPass };
 
-  // Build the visible rows as a real tree projection. This keeps sibling branches intact
-  // regardless of which department or team is opened or closed.
+  const careSortDay = columns.find(column => toDateStr(column.date) === TODAY_STR)?.date ?? columns[0]?.date ?? viewStart;
+  const careSortDayStr = toDateStr(careSortDay);
+  const sortedCareEmployees = useMemo(() => {
+    if (!careOrganisation || careEmployeeSort === 'unit-role') return filteredEmployees;
+    const date = parseDate(careSortDayStr);
+    const vacantPersonIds = new Set(resourceNeeds.filter(need => need.dateStr === careSortDayStr
+      && need.status !== 'Borttaget' && need.source !== 'pass').map(need => need.personId));
+    const entries = filteredEmployees.map((employee, index) => {
+      const shift = getScheduleShift(employee.id, date, 'alla');
+      const absent = Boolean(RUNTIME_ABSENCE_SHIFTS[`${employee.id}|${careSortDayStr}`]);
+      const vacant = vacantPersonIds.has(employee.id) || vacancyKeys.includes(`${employee.id}|${careSortDayStr}`);
+      return { employee, index, shift, absent, vacant };
+    });
+    entries.sort((left, right) => {
+      if (careEmployeeSort === 'name') return left.employee.name.localeCompare(right.employee.name, 'sv') || left.index - right.index;
+      if (careEmployeeSort === 'absence') return Number(right.absent) - Number(left.absent) || left.index - right.index;
+      const category = (entry: typeof entries[number]) => entry.absent || entry.vacant ? 2 : entry.shift ? 0 : 1;
+      return category(left) - category(right)
+        || (category(left) === 0 ? timeMinutes(left.shift!.start) - timeMinutes(right.shift!.start) : 0)
+        || left.index - right.index;
+    });
+    return entries.map(entry => entry.employee);
+  }, [absenceVersion, careEmployeeSort, careOrganisation, careSortDayStr, filteredEmployees, getScheduleShift, resourceNeeds, vacancyKeys]);
+
+  // Omsorgsvyn visar enbart medarbetare; arbetsplatsen står på varje rad.
+  // Övriga scenarier behåller sin trädprojektion.
   const scheduleRows: ScheduleRow[] = [];
-  const rootId = alwaysShowResourceNeeds
+  const rootId = careOrganisation ? CARE_ORGANISATION_ID : alwaysShowResourceNeeds
     ? HOSPITAL_ORGANISATION.id
     : selectedOrganisation === 'clinic' ? ORGANISATION.clinic.id : SCHOOL_ORGANISATION.id;
   const visibleRemainingPasses = isActivityTimelineScenario && viewType !== 'year-columns'
     ? remainingPasses.filter(pass => columns.some(column => toDateStr(column.date) === pass.dateStr))
     : [];
-  if (alwaysShowResourceNeeds) {
+  if (careOrganisation) {
+    sortedCareEmployees.forEach(employee => scheduleRows.push({ type: 'employee', employee }));
+  } else if (alwaysShowResourceNeeds) {
     filteredEmployees.forEach(employee => scheduleRows.push({ type: 'employee', employee }));
     visibleRemainingPasses.forEach(pass => scheduleRows.push({ type: 'remaining-pass', pass }));
   }
@@ -5275,6 +6176,13 @@ export const Schema = ({
     if (group.personIds.length === 0 && !groupsContainingRemainingPasses.has(group.id)) return;
     scheduleRows.push({ type: 'group', group });
     if (collapsedGroups.includes(group.id)) return;
+    if (careOrganisation && group.kind === 'team') {
+      group.personIds.forEach(personId => {
+        const employee = filteredEmployees.find(item => item.id === personId);
+        if (employee) scheduleRows.push({ type: 'employee', employee });
+      });
+      return;
+    }
     if (group.kind === 'activity') {
       group.personIds.forEach(personId => {
         const employee = filteredEmployees.find(item => item.id === personId);
@@ -5295,7 +6203,7 @@ export const Schema = ({
     organisationGroups.filter(child => child.parentId === group.id).forEach(appendGroup);
   };
   const rootGroup = organisationGroups.find(group => group.id === rootId);
-  if (!alwaysShowResourceNeeds && rootGroup) appendGroup(rootGroup);
+  if (!careOrganisation && !alwaysShowResourceNeeds && rootGroup) appendGroup(rootGroup);
   // ── Handlers: navigation / filters ──
   const navigate = (dir: 1|-1) => setViewStart(prev => {
     let next = navStep(period, dir, prev);
@@ -5312,7 +6220,7 @@ export const Schema = ({
 
   // ── Handlers: sub panel ──
   const createResourceNeed = useCallback((personId: string, dateStr: string, shift: Shift, reason?: AbsenceReason, source: ResourceNeed['source'] = 'pass', markVacant = source !== 'pass') => {
-    if (!resourceNeedPrototype) return;
+    if (!resourceNeedPrototype || !careCanAssess || (careOrganisation && !careAccessibleUnitIds.has(CARE_STAFF_POSITION.get(personId)?.unitId ?? ''))) return;
     const employee = employees.find(item => item.id === personId);
     const remainingPass = remainingPasses.find(pass => pass.id === personId && pass.dateStr === dateStr);
     if (!employee && !remainingPass) return;
@@ -5335,16 +6243,16 @@ export const Schema = ({
         source,
         status: 'Öppet' as const,
         createdBy: 'Du',
-        handledBy: 'Lena Sjöberg',
+        handledBy: careOrganisation ? 'Central bemanning' : 'Lena Sjöberg',
       }];
     });
     if (markVacant) setVacancyKeys(previous => previous.includes(`${personId}|${dateStr}`) ? previous : [...previous, `${personId}|${dateStr}`]);
     addResourceNeedActivity(id, {
       type: 'status', author: 'Du', initials: 'JV', time: 'Just nu',
-      text: 'Resursbehov skapades',
+      text: careOrganisation ? 'Vakans skapades' : 'Resursbehov skapades',
       detail: `${employee?.name ?? 'Pass kvar'} · ${dateStr} · ${shift.start}–${shift.end}${reason ? ` · ${reason}` : ''}`,
     });
-  }, [addResourceNeedActivity, employees, getCellActivities, remainingPasses, resourceNeedPrototype, resourceNeeds]);
+  }, [addResourceNeedActivity, careAccessibleUnitIds, careCanAssess, careOrganisation, employees, getCellActivities, remainingPasses, resourceNeedPrototype, resourceNeeds]);
 
   useEffect(() => {
     if (!resourceNeedPrototype || !automation?.isAutomationActive || !automation.autoCreateNeeds) return;
@@ -5362,6 +6270,7 @@ export const Schema = ({
   }, [automation?.isAutomationActive, automation?.autoCreateNeeds, createResourceNeed, getScheduleShift, resourceNeedPrototype, resourceNeeds]);
 
   const handleOpenVacancyPanel = useCallback((personId: string, dateStr: string, matchCandidates = false) => {
+    if (!careCanStaff) return;
     const emp   = employees.find(e => e.id === personId);
     const shift = getScheduleShift(personId, parseDate(dateStr), 'alla');
     if (!shift) return;
@@ -5371,7 +6280,7 @@ export const Schema = ({
     setSubPanelState({ personId, dateStr, shift, fillType:'substitute', targetPersonName: emp?.name ?? '', targetUnit: emp?.department, targetType: 'pass', targetRole: emp?.role, matchCandidates });
     setSubPanelBrowseAll(false);
     setSubPanelOpen(true);
-  }, [employees, focusPassForCandidates, getScheduleShift]);
+  }, [careCanStaff, employees, focusPassForCandidates, getScheduleShift]);
 
   const handleOpenRemainingPassPanel = useCallback((pass: RemainingPass, matchCandidates = false) => {
     if (matchCandidates) focusPassForCandidates(pass.id, pass.dateStr);
@@ -5432,6 +6341,7 @@ export const Schema = ({
   }, []);
 
   const handleOpenAllSubstitutes = useCallback(() => {
+    if (!careCanStaff) return;
     if (subPanelOpen && subPanelBrowseAll) {
       handleCloseSubPanel();
       return;
@@ -5440,7 +6350,7 @@ export const Schema = ({
     setResourceNeedAssignmentId(null);
     setSubPanelBrowseAll(true);
     setSubPanelOpen(true);
-  }, [handleCloseSubPanel, subPanelBrowseAll, subPanelOpen]);
+  }, [careCanStaff, handleCloseSubPanel, subPanelBrowseAll, subPanelOpen]);
 
   const initialFeedbackPanelOpenedRef = useRef(false);
   useEffect(() => {
@@ -5450,6 +6360,7 @@ export const Schema = ({
   }, [handleOpenAllSubstitutes]);
 
   const handleOpenCandidatesFromSelection = useCallback(() => {
+    if (!careCanStaff) return;
     const selectedPass = activeView === 'schema' && isPrimaryScheduleSelection ? highlightedScheduleObject : null;
     if (!selectedPass) {
       handleOpenAllSubstitutes();
@@ -5471,13 +6382,14 @@ export const Schema = ({
 
     if (remainingPass) handleOpenRemainingPassPanel(remainingPass, true);
     else handleOpenVacancyPanel(personId, dateStr, true);
-  }, [activeView, getScheduleShift, handleCloseSubPanel, handleOpenAllSubstitutes, handleOpenRemainingPassPanel, handleOpenVacancyPanel, highlightedScheduleObject, isPrimaryScheduleSelection, remainingPasses, subPanelBrowseAll, subPanelOpen, subPanelState]);
+  }, [activeView, careCanStaff, getScheduleShift, handleCloseSubPanel, handleOpenAllSubstitutes, handleOpenRemainingPassPanel, handleOpenVacancyPanel, highlightedScheduleObject, isPrimaryScheduleSelection, remainingPasses, subPanelBrowseAll, subPanelOpen, subPanelState]);
 
   const handleOpenSubstituteDetails = useCallback((substituteId: string, dateStr: string, directAssignmentAllowed?: boolean) => {
+    if (!careCanStaff) return;
     setReturnToSubstitutePanel(subPanelOpen);
     setSubPanelOpen(false);
     setSubstituteDetailState({ substituteId, dateStr, directAssignmentAllowed });
-  }, [subPanelOpen]);
+  }, [careCanStaff, subPanelOpen]);
 
   const handleCloseSubstituteDetails = useCallback(() => {
     setSubstituteDetailState(null);
@@ -5530,6 +6442,7 @@ export const Schema = ({
   }, [addSubstituteActivity]);
 
   const handleOpenOrderSubstitutePanel = useCallback((order: ResourceOrder) => {
+    if (!careCanStaff) return;
     const employee = employees.find(item => item.id === order.personId);
     setOrderAssignment(order);
     setSubPanelState({
@@ -5538,13 +6451,15 @@ export const Schema = ({
       shift: order.shift,
       fillType: order.resourceType === 'vikarie' ? 'substitute' : 'extra',
       targetPersonName: order.personName,
-      targetUnit: employee?.department ?? order.role,
+      targetUnit: careOrganisation ? careWorkplace(order.personId, order.unitId) : employee?.department ?? order.role,
+      targetRole: order.role,
     });
     setSubPanelBrowseAll(false);
     setSubPanelOpen(true);
-  }, [employees]);
+  }, [careCanStaff, careOrganisation, employees]);
 
   const handleOpenResourceNeedAssignment = useCallback((need: ResourceNeed, matchCandidates = false) => {
+    if (!careCanStaff || (careOrganisation && !careAccessibleUnitIds.has(careItemUnitId(need) ?? ''))) return;
     if (matchCandidates) focusPassForCandidates(need.personId, need.dateStr);
     const employee = employees.find(item => item.id === need.personId);
     const remainingPass = remainingPasses.find(pass => pass.id === need.personId && pass.dateStr === need.dateStr);
@@ -5555,15 +6470,16 @@ export const Schema = ({
       shift: need.shift,
       fillType: need.source === 'pass' ? 'extra' : 'substitute',
       targetPersonName: need.personName,
-      targetUnit: employee?.department ?? remainingPass?.unit ?? need.role,
+      targetUnit: careOrganisation ? careWorkplace(need.personId, need.unitId) : employee?.department ?? remainingPass?.unit ?? need.role,
       targetRole: need.role,
       matchCandidates,
     });
     setSubPanelBrowseAll(false);
     setSubPanelOpen(true);
-  }, [employees, focusPassForCandidates, remainingPasses]);
+  }, [careAccessibleUnitIds, careCanStaff, careOrganisation, employees, focusPassForCandidates, remainingPasses]);
 
   const handleCreateResourceOrderForNeed = useCallback((need: ResourceNeed) => {
+    if ((!careCanManage && !careCanStaff) || (careOrganisation && !careAccessibleUnitIds.has(careItemUnitId(need) ?? ''))) return;
     setResourceNeedOrderTargetId(need.id);
     setResourceOrderDialogState({
       personId: need.personId,
@@ -5573,7 +6489,7 @@ export const Schema = ({
       shift: need.shift,
       resourceType: need.source === 'pass' ? 'extrapass' : 'vikarie',
     });
-  }, []);
+  }, [careAccessibleUnitIds, careCanManage, careCanStaff, careOrganisation]);
 
   // ── Handlers: assign ──
   const openConfirm = useCallback((subs: SubstituteCandidate[], personId: string, dateStr: string, shift: Shift, fillType: 'substitute'|'extra', target?: Pick<SubPanelState, 'targetType'|'targetActivityId'|'targetActivityLabel'|'targetRemainingPassId'|'targetUnit'|'unitLocked'> & { directAssignment?: boolean }) => {
@@ -5602,10 +6518,11 @@ export const Schema = ({
   ) => {
     if (selectedCandidates.length === 0) return;
     const employee = employees.find(item => item.id === personId);
+    if (careOrganisation && selectedCandidates.some(candidate => candidate.role !== (targetRole ?? employee?.role))) return;
     const remainingPass = remainingPasses.find(pass => pass.id === personId && pass.dateStr === dateStr);
     const linkedNeed = resourceNeeds.find(need => need.personId === personId && need.dateStr === dateStr && need.status !== 'Borttaget');
     const shouldCreateNeed = !linkedNeed && Boolean(employee || remainingPass) && (ensureResourceNeed || fillType === 'substitute');
-    if (shouldCreateNeed) createResourceNeed(personId, dateStr, shift, RUNTIME_ABSENCE_REASONS[`${personId}|${dateStr}`], RUNTIME_ABSENCE_SHIFTS[`${personId}|${dateStr}`] ? 'frånvaro' : remainingPass || fillType === 'substitute' ? 'vakans' : 'pass');
+    if (shouldCreateNeed) createResourceNeed(personId, dateStr, shift, RUNTIME_ABSENCE_REASONS[`${personId}|${dateStr}`], careOrganisation ? 'vakans' : RUNTIME_ABSENCE_SHIFTS[`${personId}|${dateStr}`] || remainingPass || fillType === 'substitute' ? 'vakans' : 'pass');
     const priorNeed = resourceNeeds.find(need => need.personId === personId && need.dateStr === dateStr);
     const needId = linkedNeed?.id ?? (shouldCreateNeed ? priorNeed?.id ?? `resource-need-${personId}|${dateStr}` : undefined);
     const resourceType: ResourceOrder['resourceType'] = fillType === 'extra' ? 'extrapass' : 'vikarie';
@@ -5615,14 +6532,15 @@ export const Schema = ({
     const order: ResourceOrder = {
       id: orderId,
       personId,
+      unitId: linkedNeed?.unitId,
       personName: targetPersonName ?? employee?.name ?? 'Pass kvar',
       role: targetRole ?? employee?.role ?? 'Förskola',
       dateStr,
       shift,
       resourceType,
       status: 'Förfrågan skickad',
-      orderedBy: 'Du',
-      handledBy: 'Lena Sjöberg',
+      orderedBy: careOrganisation ? selectedCarePersona.name : 'Du',
+      handledBy: careOrganisation ? selectedCarePersona.name : 'Lena Sjöberg',
       invitedSubstitutes: selectedCandidates.map(candidate => ({
         substituteId: candidate.id,
         name: candidate.name,
@@ -5653,9 +6571,10 @@ export const Schema = ({
     scheduleCandidateReply(order, needId);
     setResourceNeedAssignmentId(null);
     setSubPanelOpen(false);
-  }, [addOrderActivity, addPassActivity, addResourceNeedActivity, createResourceNeed, employees, remainingPasses, resourceNeeds, scheduleCandidateReply, updateLinkedNeedWorkflowStatus]);
+  }, [addOrderActivity, addPassActivity, addResourceNeedActivity, careOrganisation, createResourceNeed, employees, remainingPasses, resourceNeeds, scheduleCandidateReply, selectedCarePersona.name, updateLinkedNeedWorkflowStatus]);
 
   const handleDirectAssignFromPanel = useCallback((selectedIds: string[]) => {
+    if (!careCanStaff) return;
     if (!subPanelState || selectedIds.length !== 1) return;
     const candidate = panelCandidates.find(item => item.id === selectedIds[0]);
     if (!candidate) return;
@@ -5665,26 +6584,27 @@ export const Schema = ({
     setResourceNeedAssignmentId(matchingNeed?.id ?? null);
     openConfirm([candidate], subPanelState.personId, subPanelState.dateStr, subPanelState.shift, subPanelState.fillType, { ...subPanelState, directAssignment: true });
     setSubPanelOpen(false);
-  }, [openConfirm, panelCandidates, resourceNeeds, subPanelState]);
+  }, [careCanStaff, openConfirm, panelCandidates, resourceNeeds, subPanelState]);
 
   const handleSendRequest = useCallback((selectedIds: string[]) => {
+    if (!careCanStaff) return;
     if (selectedIds.length === 0) return;
     const requestedIds = isActivityTimelineScenario && !alwaysShowResourceNeeds ? selectedIds.slice(0, 1) : selectedIds;
     const subs = panelCandidates.filter(s => requestedIds.includes(s.id));
     if (subs.length === 0) return;
     if (!subPanelState) {
-      setOpenRequestState({ substitutes: subs, dateStr: toDateStr(columns[0]?.date ?? new Date(TODAY_STR)), shift: { type: 'day', ...SHIFT_DEFS.day }, role: subs[0]?.role ?? SUBSTITUTE_ROLES[0]?.id ?? '', unit: alwaysShowResourceNeeds ? HOSPITAL_ORGANISATION.unit : SUBSTITUTE_UNITS[0].label });
+      setOpenRequestState({ substitutes: subs, dateStr: toDateStr(columns[0]?.date ?? new Date(TODAY_STR)), shift: { type: 'day', ...SHIFT_DEFS.day }, role: subs[0]?.role ?? SUBSTITUTE_ROLES[0]?.id ?? '', unit: careOrganisation ? careAccessibleUnits[0]?.name ?? '' : alwaysShowResourceNeeds ? HOSPITAL_ORGANISATION.unit : SUBSTITUTE_UNITS[0].label });
       setSubPanelOpen(false);
       return;
     }
     if (alwaysShowResourceNeeds) {
-      const targetRole = employees.find(employee => employee.id === subPanelState.personId)?.role ?? subPanelState.targetUnit;
+      const targetRole = subPanelState.targetRole ?? employees.find(employee => employee.id === subPanelState.personId)?.role ?? subPanelState.targetUnit;
       handleCreateCandidateRequest(subs, subPanelState.personId, subPanelState.dateStr, subPanelState.shift, subPanelState.fillType, subPanelState.targetPersonName, targetRole);
       return;
     }
     openConfirm(subs, subPanelState.personId, subPanelState.dateStr, subPanelState.shift, subPanelState.fillType, subPanelState);
     setSubPanelOpen(false);
-  }, [alwaysShowResourceNeeds, handleCreateCandidateRequest, subPanelState, openConfirm, columns, employees, isActivityTimelineScenario, panelCandidates]);
+  }, [alwaysShowResourceNeeds, careAccessibleUnits, careCanStaff, careOrganisation, handleCreateCandidateRequest, subPanelState, openConfirm, columns, employees, isActivityTimelineScenario, panelCandidates]);
 
   const handleSendSubstituteRequest = useCallback((substituteId: string) => {
     setSubstituteDetailState(null);
@@ -5693,20 +6613,20 @@ export const Schema = ({
   }, [handleSendRequest]);
 
   const handleConfirmOpenRequest = useCallback((dateStr: string, shift: Shift, role: string, unit: string) => {
-    if (!openRequestState) return;
+    if (!openRequestState || !careCanStaff || (careOrganisation && !careAccessibleUnitIds.has(unit))) return;
     if (alwaysShowResourceNeeds) {
       const orderId = `candidate-request-${dateStr}-${Date.now()}`;
       const order: ResourceOrder = {
         id: orderId,
-        personId: `open-request-${orderId}`,
-        personName: unit,
+        personId: careOrganisation ? CARE_STAFF_BY_UNIT.get(unit)?.[0]?.id ?? `open-request-${orderId}` : `open-request-${orderId}`,
+        personName: careOrganisation ? CARE_UNIT_BY_ID.get(unit)?.name ?? unit : unit,
         role,
         dateStr,
         shift,
         resourceType: 'vikarie',
         status: 'Förfrågan skickad',
         orderedBy: 'Du',
-        handledBy: 'Lena Sjöberg',
+        handledBy: careOrganisation ? selectedCarePersona.name : 'Lena Sjöberg',
         invitedSubstitutes: openRequestState.substitutes.map(candidate => ({
           substituteId: candidate.id,
           name: candidate.name,
@@ -5728,10 +6648,10 @@ export const Schema = ({
     setOpenRequestState(null);
     setSubPanelOpen(false);
     window.alert(`Förfrågan skickad: ${role}, ${unit}, ${dateStr}, ${shift.start}–${shift.end}`);
-  }, [addOrderActivity, alwaysShowResourceNeeds, openRequestState, scheduleCandidateReply]);
+  }, [addOrderActivity, alwaysShowResourceNeeds, careAccessibleUnitIds, careCanStaff, careOrganisation, openRequestState, scheduleCandidateReply, selectedCarePersona.name]);
 
   const handleConfirm = useCallback((_msg: string) => {
-    if (!confirmState) return;
+    if (!confirmState || !careCanStaff) return;
     if (confirmState.targetRemainingPassId) {
       const substitute = confirmState.substitutes[0];
       if (!substitute) return;
@@ -5832,7 +6752,7 @@ export const Schema = ({
     ]);
     setConfirmState(null);
     setSubPanelOpen(false);
-  }, [addOrderActivity, addResourceNeedActivity, confirmState, isActivityTimelineScenario, orderAssignment, resourceNeedAssignmentId, resourceNeeds, updateLinkedNeedAfterBooking]);
+  }, [addOrderActivity, addResourceNeedActivity, careCanStaff, confirmState, isActivityTimelineScenario, orderAssignment, resourceNeedAssignmentId, resourceNeeds, updateLinkedNeedAfterBooking]);
 
   const handleCancelConfirm = useCallback(() => {
     setConfirmState(null);
@@ -5946,6 +6866,7 @@ export const Schema = ({
 
   // ── Context-menu actions ──
   const handleOpenResourceOrderDialog = useCallback((target: NonNullable<typeof ctxRef.current>) => {
+    if (!careCanManage && !careCanStaff) return;
     const employee = employees.find(emp => emp.id === target.personId);
     const remainingPass = remainingPasses.find(pass => pass.id === target.personId && pass.dateStr === target.dateStr);
     const shift = remainingPass?.shift ?? getScheduleShift(target.personId, parseDate(target.dateStr), 'alla');
@@ -5963,10 +6884,10 @@ export const Schema = ({
       shift,
       resourceType: target.type === 'normal' ? 'extrapass' : 'vikarie',
     });
-  }, [employees, getScheduleShift, remainingPasses, resourceNeedPrototype, resourceNeeds]);
+  }, [careCanManage, careCanStaff, employees, getScheduleShift, remainingPasses, resourceNeedPrototype, resourceNeeds]);
 
   const handleConfirmResourceOrder = useCallback((orderedShift: Shift, _msg: string) => {
-    if (!resourceOrderDialogState) return;
+    if (!resourceOrderDialogState || (!careCanManage && !careCanStaff)) return;
     const { personId, personName, role, dateStr, resourceType } = resourceOrderDialogState;
     if (resourceNeedOrderTargetId) {
       const need = resourceNeeds.find(item => item.id === resourceNeedOrderTargetId);
@@ -5975,14 +6896,15 @@ export const Schema = ({
       const order: ResourceOrder = {
         id,
         personId: need.personId,
+        unitId: need.unitId,
         personName: need.personName,
         role: need.role,
         dateStr: need.dateStr,
         shift: orderedShift,
         resourceType: 'vikarie',
         status: 'Beställd',
-        orderedBy: 'Maja Andersson',
-        handledBy: 'Lena Sjöberg',
+        orderedBy: careOrganisation ? selectedCarePersona.name : 'Maja Andersson',
+        handledBy: careOrganisation ? 'Central bemanning' : 'Lena Sjöberg',
         invitedSubstitutes: [],
       };
       setResourceOrders(previous => previous.some(item => item.id === id)
@@ -6013,8 +6935,8 @@ export const Schema = ({
         shift: orderedShift,
         resourceType,
         status: 'Beställd',
-        orderedBy: 'Maja Andersson',
-        handledBy: 'Lena Sjöberg',
+        orderedBy: careOrganisation ? selectedCarePersona.name : 'Maja Andersson',
+        handledBy: careOrganisation ? 'Central bemanning' : 'Lena Sjöberg',
         invitedSubstitutes: [],
       }];
     });
@@ -6023,7 +6945,7 @@ export const Schema = ({
       text: 'Beställningen skapades', detail: `${personName} · ${dateStr} · ${orderedShift.start}–${orderedShift.end}`,
     });
     setResourceOrderDialogState(null);
-  }, [addOrderActivity, addResourceNeedActivity, resourceNeedOrderTargetId, resourceNeedPrototype, resourceNeeds, resourceOrderDialogState, updateLinkedNeedWorkflowStatus]);
+  }, [addOrderActivity, addResourceNeedActivity, careCanManage, careCanStaff, careOrganisation, resourceNeedOrderTargetId, resourceNeedPrototype, resourceNeeds, resourceOrderDialogState, selectedCarePersona.name, updateLinkedNeedWorkflowStatus]);
 
   const handleCancelResourceOrder = useCallback(() => {
     setResourceOrderDialogState(null);
@@ -6039,6 +6961,62 @@ export const Schema = ({
       detail: `${order.shift.start}–${order.shift.end} → ${start}–${end}`,
     });
   }, [resourceOrders, addOrderActivity]);
+
+  const handleSaveCareStaffingDetails = useCallback((id: string, isOrder: boolean, value: NewCareVacancyInput) => {
+    if (!careOrganisation || !(careCanAssess || careCanManage || careCanStaff) || !careAccessibleUnitIds.has(value.unitId)) return;
+    const order = isOrder ? resourceOrders.find(item => item.id === id)
+      : resourceOrders.find(item => item.id === `resource-order-${id}`);
+    const need = isOrder ? resourceNeeds.find(item => `resource-order-${item.id}` === id)
+      : resourceNeeds.find(item => item.id === id);
+    if (!order && !need) return;
+    const before = careStaffingInput(need ?? order!);
+    if (JSON.stringify(before) === JSON.stringify(value)) return;
+    const needsReview = need?.status === 'Tillsatt' || order?.status === 'Tillsatt'
+      || Boolean(need?.assignedSubstituteId || order?.acceptedSubstituteId);
+    if (need) setResourceNeeds(current => current.map(item => item.id === need.id ? {
+      ...item, unitId: value.unitId, role: value.role, dateStr: value.dateStr, shift: value.shift,
+      sourceDateStr: item.source === 'vakans' ? item.sourceDateStr : item.sourceDateStr ?? item.dateStr,
+      activities: value.activities.map((activity, index) => ({ ...activity,
+        id: item.activities?.[index]?.id ?? `${item.id}-activity-${index + 1}`,
+        employeeId: item.personId, dateStr: value.dateStr })),
+      assignmentNeedsReview: item.assignmentNeedsReview || needsReview,
+      assignmentOriginalDateStr: needsReview ? item.assignmentOriginalDateStr ?? item.dateStr : item.assignmentOriginalDateStr,
+    } : item));
+    if (order) setResourceOrders(current => current.map(item => item.id === order.id ? {
+      ...item, unitId: value.unitId, role: value.role, dateStr: value.dateStr, shift: value.shift,
+      activities: value.activities.map((activity, index) => ({ ...activity,
+        id: item.activities?.[index]?.id ?? `${item.id}-activity-${index + 1}`,
+        employeeId: item.personId, dateStr: value.dateStr })),
+      assignmentNeedsReview: item.assignmentNeedsReview || needsReview,
+      assignmentOriginalDateStr: needsReview ? item.assignmentOriginalDateStr ?? item.dateStr : item.assignmentOriginalDateStr,
+    } : item));
+    const detail = `${careWorkplace((need ?? order!).personId, before.unitId)} · ${before.dateStr} ${before.shift.start}–${before.shift.end} · ${before.role} → ${careWorkplace((need ?? order!).personId, value.unitId)} · ${value.dateStr} ${value.shift.start}–${value.shift.end} · ${value.role}. Aktiviteter: ${value.activities.map(activity => `${activity.label} ${activity.start}–${activity.end}`).join(', ') || 'inga'}.${needsReview ? ' Tillsättningen behöver bekräftas på nytt.' : ''}`;
+    const activity: Omit<CaseActivity, 'id'> = { type: 'status', author: selectedCarePersona.name,
+      initials: initialsFromName(selectedCarePersona.name), time: 'Just nu', text: 'Bemanningsuppgifter ändrades', detail };
+    if (need) addResourceNeedActivity(need.id, activity);
+    if (order) addOrderActivity(order.id, activity);
+  }, [addOrderActivity, addResourceNeedActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, careOrganisation, resourceNeeds, resourceOrders, selectedCarePersona.name]);
+
+  const handleConfirmCareAssignment = useCallback((id: string, isOrder: boolean) => {
+    if (!careOrganisation || !careCanStaff) return;
+    const orderId = isOrder ? id : `resource-order-${id}`;
+    const needId = isOrder ? id.replace(/^resource-order-/, '') : id;
+    const need = resourceNeeds.find(item => item.id === needId);
+    const order = resourceOrders.find(item => item.id === orderId);
+    const item = need ?? order;
+    const substituteId = need?.assignedSubstituteId ?? order?.acceptedSubstituteId;
+    if (!item || !substituteId || !(need?.assignmentNeedsReview || order?.assignmentNeedsReview)) return;
+    const originalDate = need?.assignmentOriginalDateStr ?? order?.assignmentOriginalDateStr ?? item.dateStr;
+    setFills(current => current.map(fill => fill.personId === item.personId && fill.dateStr === originalDate && fill.substituteId === substituteId
+      ? { ...fill, dateStr: item.dateStr, shift: item.shift }
+      : fill));
+    setResourceNeeds(current => current.map(entry => entry.id === needId ? { ...entry, assignmentNeedsReview: false, assignmentOriginalDateStr: undefined } : entry));
+    setResourceOrders(current => current.map(entry => entry.id === orderId ? { ...entry, assignmentNeedsReview: false, assignmentOriginalDateStr: undefined } : entry));
+    const activity: Omit<CaseActivity, 'id'> = { type: 'assignment', author: selectedCarePersona.name,
+      initials: initialsFromName(selectedCarePersona.name), time: 'Just nu', text: 'Tillsättningen bekräftades efter ändringen' };
+    if (resourceNeeds.some(item => item.id === needId)) addResourceNeedActivity(needId, activity);
+    if (resourceOrders.some(item => item.id === orderId)) addOrderActivity(orderId, activity);
+  }, [addOrderActivity, addResourceNeedActivity, careCanStaff, careOrganisation, resourceNeeds, resourceOrders, selectedCarePersona.name]);
 
   const handlePersonReportSick = useCallback((dateStr: string) => {
     if (!personDetailEmployee) return;
@@ -6069,6 +7047,9 @@ export const Schema = ({
   const handleOrderAction = useCallback((orderId: string, action: OrderContextAction) => {
     const order = resourceOrders.find(item => item.id === orderId);
     if (!order) return;
+    if (careOrganisation && (!careCanStaff || !careAccessibleUnitIds.has(careItemUnitId(order) ?? ''))) return;
+    const handler = careOrganisation ? selectedCarePersona.name : 'Lena Sjöberg';
+    const handlerInitials = careOrganisation ? initialsFromName(handler) : 'LS';
 
     if (action.id === 'cancel-order') {
       setResourceOrders(previous => previous.map(item => item.id === orderId ? { ...item, status: 'Avbruten' } : item));
@@ -6083,22 +7064,22 @@ export const Schema = ({
     }
 
     if (action.id === 'start-processing') {
-      setResourceOrders(previous => previous.map(item => item.id === orderId ? { ...item, status: 'Under behandling', handledBy: 'Lena Sjöberg' } : item));
-      updateLinkedNeedWorkflowStatus(orderId, 'Under behandling', 'Lena Sjöberg');
-      addOrderActivity(orderId, { type: 'status', author: 'Lena Sjöberg', initials: 'LS', time: 'Just nu', text: 'Behandling påbörjad', detail: 'Beställningen har tagits över för handläggning.' });
+      setResourceOrders(previous => previous.map(item => item.id === orderId ? { ...item, status: 'Under behandling', handledBy: handler } : item));
+      updateLinkedNeedWorkflowStatus(orderId, 'Under behandling', handler);
+      addOrderActivity(orderId, { type: 'status', author: handler, initials: handlerInitials, time: 'Just nu', text: 'Behandling påbörjad', detail: 'Beställningen har tagits över för handläggning.' });
       return;
     }
 
     if (action.id === 'send-order') {
-      const invites = resourceNeedPrototype
+      const invites = careOrganisation ? careInvitesForRole(order.role) : resourceNeedPrototype
         ? DEFAULT_ORDER_INVITES.map(invite => ({ ...invite, response: 'Avvaktar' as const, responseText: undefined }))
         : DEFAULT_ORDER_INVITES.map(invite => ({ ...invite }));
-      const sentOrder: ResourceOrder = { ...order, status: 'Förfrågan skickad', handledBy: 'Lena Sjöberg', invitedSubstitutes: invites };
+      const sentOrder: ResourceOrder = { ...order, status: 'Förfrågan skickad', handledBy: handler, invitedSubstitutes: invites };
       setResourceOrders(previous => previous.map(item => item.id === orderId
         ? sentOrder
         : item));
-      updateLinkedNeedWorkflowStatus(orderId, 'Förfrågan skickad', 'Lena Sjöberg');
-      addOrderActivity(orderId, { type: 'status', author: 'Lena Sjöberg', initials: 'LS', time: 'Just nu', text: 'Förfrågan skickad till vikarier', detail: invites.map(invite => invite.name).join(' · ') });
+      updateLinkedNeedWorkflowStatus(orderId, 'Förfrågan skickad', handler);
+      addOrderActivity(orderId, { type: 'status', author: handler, initials: handlerInitials, time: 'Just nu', text: 'Förfrågan skickad till vikarier', detail: invites.map(invite => invite.name).join(' · ') });
       const needId = orderId.startsWith('resource-order-') ? orderId.slice('resource-order-'.length) : undefined;
       scheduleCandidateReply(sentOrder, needId && resourceNeeds.some(need => need.id === needId) ? needId : undefined);
       const responseItems: CaseActivityResponse[] = invites.map((invite): CaseActivityResponse => ({
@@ -6137,12 +7118,12 @@ export const Schema = ({
       updateLinkedNeedAfterBooking(order, invite.substituteId, invite.name);
       addOrderActivity(orderId, { type: 'assignment', author: 'Du', initials: 'JV', time: 'Just nu', text: 'Vikarie vald', detail: `${invite.name} · ${order.shift.start}–${order.shift.end}` });
     }
-  }, [resourceOrders, resourceNeeds, addOrderActivity, addResourceNeedActivity, scheduleCandidateReply, updateLinkedNeedAfterBooking, updateLinkedNeedWorkflowStatus, resourceNeedPrototype]);
+  }, [resourceOrders, resourceNeeds, addOrderActivity, addResourceNeedActivity, careAccessibleUnitIds, careCanStaff, careOrganisation, scheduleCandidateReply, selectedCarePersona.name, updateLinkedNeedAfterBooking, updateLinkedNeedWorkflowStatus, resourceNeedPrototype]);
 
   const handleRegisterOrderResponses = useCallback((orderId: string) => {
     const order = resourceOrders.find(item => item.id === orderId);
-    if (!order || order.status !== 'Förfrågan skickad') return;
-    const invites = DEFAULT_ORDER_INVITES.map(invite => ({ ...invite }));
+    if (!order || order.status !== 'Förfrågan skickad' || !careCanStaff) return;
+    const invites = careOrganisation ? careInvitesForRole(order.role, true) : DEFAULT_ORDER_INVITES.map(invite => ({ ...invite }));
     setResourceOrders(previous => previous.map(item => item.id === orderId
       ? { ...item, status: 'Besvarad', invitedSubstitutes: invites }
       : item));
@@ -6180,13 +7161,15 @@ export const Schema = ({
       type: 'status', author: 'Systemet', initials: 'S', time: 'Just nu',
       text: 'Svar mottagna på beställningen', detail: 'Resursbehovet inväntar att vikarie väljs.',
     });
-  }, [addOrderActivity, addResourceNeedActivity, addSubstituteActivity, markMessageEntitiesUnread, resourceNeeds, resourceOrders, updateLinkedNeedWorkflowStatus]);
+  }, [addOrderActivity, addResourceNeedActivity, addSubstituteActivity, careCanStaff, careOrganisation, markMessageEntitiesUnread, resourceNeeds, resourceOrders, updateLinkedNeedWorkflowStatus]);
 
   const handleMoveOrderOnBoard = useCallback((orderId: string, status: ResourceOrderStatus) => {
-    if (status === 'Tillsatt' || status === 'Avbruten') return;
+    if (status === 'Tillsatt' || status === 'Avbruten' || !careCanStaff) return;
     const order = resourceOrders.find(item => item.id === orderId);
     if (!order || order.status === 'Tillsatt' || order.status === status) return;
-    const invites = status === 'Besvarad'
+    const invites = careOrganisation && (status === 'Besvarad' || status === 'Förfrågan skickad')
+      ? careInvitesForRole(order.role, status === 'Besvarad')
+      : status === 'Besvarad'
       ? DEFAULT_ORDER_INVITES.map(invite => ({ ...invite }))
       : status === 'Förfrågan skickad'
         ? DEFAULT_ORDER_INVITES.map(invite => ({ ...invite, response: 'Avvaktar' as const, responseText: undefined }))
@@ -6211,15 +7194,19 @@ export const Schema = ({
       type: 'status', author: 'Du', initials: 'JV', time: 'Just nu',
       text: `Beställningen flyttades till ${status}`, detail: `Hanteras av ${order.handledBy}`,
     });
-  }, [addOrderActivity, addResourceNeedActivity, resourceNeeds, resourceOrders, scheduleCandidateReply, updateLinkedNeedWorkflowStatus]);
+  }, [addOrderActivity, addResourceNeedActivity, careCanStaff, careOrganisation, resourceNeeds, resourceOrders, scheduleCandidateReply, updateLinkedNeedWorkflowStatus]);
 
   const handleMoveNeedOnBoard = useCallback((needId: string, status: ResourceOrderStatus) => {
-    if (status === 'Tillsatt' || status === 'Avbruten') return;
+    if (status === 'Tillsatt' || status === 'Avbruten' || (!careCanManage && !careCanStaff)) return;
+    if (careOrganisation && !careCanStaff && status !== 'Beställd') return;
     const need = resourceNeeds.find(item => item.id === needId);
     if (!need || need.status === 'Borttaget' || need.status === 'Tillsatt') return;
+    if (careOrganisation && !careAccessibleUnitIds.has(careItemUnitId(need) ?? '')) return;
     const id = `resource-order-${need.id}`;
     const existingOrder = resourceOrders.find(order => order.id === id);
-    const invites = status === 'Besvarad'
+    const invites = careOrganisation && (status === 'Besvarad' || status === 'Förfrågan skickad')
+      ? careInvitesForRole(need.role, status === 'Besvarad')
+      : status === 'Besvarad'
       ? DEFAULT_ORDER_INVITES.map(invite => ({ ...invite }))
       : status === 'Förfrågan skickad'
         ? DEFAULT_ORDER_INVITES.map(invite => ({ ...invite, response: 'Avvaktar' as const, responseText: undefined }))
@@ -6227,13 +7214,14 @@ export const Schema = ({
     const order: ResourceOrder = {
       id,
       personId: need.personId,
+      unitId: need.unitId,
       personName: need.personName,
       role: need.role,
       dateStr: need.dateStr,
       shift: need.shift,
       resourceType: 'vikarie',
       status,
-      orderedBy: existingOrder?.orderedBy ?? 'Maja Andersson',
+      orderedBy: existingOrder?.orderedBy ?? (careOrganisation ? selectedCarePersona.name : 'Maja Andersson'),
       handledBy: existingOrder?.handledBy ?? need.handledBy,
       invitedSubstitutes: invites,
     };
@@ -6256,9 +7244,10 @@ export const Schema = ({
       type: 'status', author: 'Du', initials: 'JV', time: 'Just nu',
       text: activityText[status], detail: `Resursbehovet flyttades till ${status} · Hanteras av ${order.handledBy}`,
     });
-  }, [addOrderActivity, addResourceNeedActivity, resourceNeeds, resourceOrders, scheduleCandidateReply, updateLinkedNeedWorkflowStatus]);
+  }, [addOrderActivity, addResourceNeedActivity, careAccessibleUnitIds, careCanManage, careCanStaff, careOrganisation, resourceNeeds, resourceOrders, scheduleCandidateReply, selectedCarePersona.name, updateLinkedNeedWorkflowStatus]);
 
   const handleReturnOrderToNeed = useCallback((orderId: string) => {
+    if (!careCanManage && !careCanStaff) return;
     const order = resourceOrders.find(item => item.id === orderId);
     const needId = order?.id.startsWith('resource-order-') ? order.id.slice('resource-order-'.length) : '';
     const need = resourceNeeds.find(item => item.id === needId);
@@ -6276,9 +7265,10 @@ export const Schema = ({
       type: 'status', author: 'Du', initials: 'JV', time: 'Just nu',
       text: 'Resursbehovet återöppnades', detail: 'Beställningen avbröts och behovet kan beställas på nytt.',
     });
-  }, [addOrderActivity, addResourceNeedActivity, resourceNeeds, resourceOrders, updateLinkedNeedWorkflowStatus]);
+  }, [addOrderActivity, addResourceNeedActivity, careCanManage, careCanStaff, resourceNeeds, resourceOrders, updateLinkedNeedWorkflowStatus]);
 
   const handleTakeBackNeed = useCallback((needId: string) => {
+    if (!careCanManage) return;
     const need = resourceNeeds.find(item => item.id === needId);
     if (!need || need.status === 'Tillsatt') return;
     setResourceNeeds(previous => previous.map(item => item.id === needId ? { ...item, handledBy: 'Maja Andersson' } : item));
@@ -6295,9 +7285,10 @@ export const Schema = ({
       type: 'status', author: 'Maja Andersson', initials: 'MA', time: 'Just nu',
       text: 'Beställaren tog tillbaka kontrollen', detail: 'Resursbehovet hanteras åter av beställaren.',
     });
-  }, [addOrderActivity, addResourceNeedActivity, resourceNeeds, resourceOrders]);
+  }, [addOrderActivity, addResourceNeedActivity, careCanManage, resourceNeeds, resourceOrders]);
 
   const handleTakeBackOrder = useCallback((orderId: string) => {
+    if (!careCanStaff) return;
     const order = resourceOrders.find(item => item.id === orderId);
     if (!order || order.status === 'Tillsatt') return;
     setResourceOrders(previous => previous.map(item => item.id === orderId ? { ...item, handledBy: 'Maja Andersson' } : item));
@@ -6313,24 +7304,27 @@ export const Schema = ({
         text: 'Beställaren tog tillbaka kontrollen', detail: 'Resursbehovet hanteras åter av beställaren.',
       });
     }
-  }, [addOrderActivity, addResourceNeedActivity, resourceNeeds, resourceOrders]);
+  }, [addOrderActivity, addResourceNeedActivity, careCanStaff, resourceNeeds, resourceOrders]);
 
   const handleOrderAllResourceNeeds = useCallback((needIds: string[]) => {
+    if (!careCanManage && !careCanStaff) return;
     const selectedNeedIds = new Set(needIds);
     const openNeeds = resourceNeeds.filter(need => selectedNeedIds.has(need.id))
-      .filter(need => need.status === 'Öppet' && !need.workflowStatus);
+      .filter(need => need.status === 'Öppet' && !need.workflowStatus
+        && (!careOrganisation || careAccessibleUnitIds.has(careItemUnitId(need) ?? '')));
     if (openNeeds.length === 0) return;
     const newOrders = openNeeds.map(need => ({
           id: `resource-order-${need.id}`,
           personId: need.personId,
+          unitId: need.unitId,
           personName: need.personName,
           role: need.role,
           dateStr: need.dateStr,
           shift: need.shift,
           resourceType: 'vikarie' as const,
           status: 'Beställd' as const,
-          orderedBy: 'Maja Andersson',
-          handledBy: 'Lena Sjöberg',
+          orderedBy: careOrganisation ? selectedCarePersona.name : 'Maja Andersson',
+          handledBy: careOrganisation ? 'Central bemanning' : 'Lena Sjöberg',
           invitedSubstitutes: [],
         }));
     setResourceOrders(previous => {
@@ -6338,7 +7332,7 @@ export const Schema = ({
       newOrders.forEach(order => ordersById.set(order.id, order));
       return Array.from(ordersById.values());
     });
-    openNeeds.forEach(need => updateLinkedNeedWorkflowStatus(`resource-order-${need.id}`, 'Beställd', 'Lena Sjöberg'));
+    openNeeds.forEach(need => updateLinkedNeedWorkflowStatus(`resource-order-${need.id}`, 'Beställd', careOrganisation ? 'Central bemanning' : 'Lena Sjöberg'));
     openNeeds.forEach(need => addResourceNeedActivity(need.id, {
       type: 'status', author: 'Du', initials: 'JV', time: 'Just nu',
       text: 'Resurs beställd', detail: `${need.personName} · ${need.dateStr} · ${need.shift.start}–${need.shift.end}`,
@@ -6347,17 +7341,85 @@ export const Schema = ({
       type: 'system', author: 'Du', initials: 'JV', time: 'Just nu',
       text: 'Beställningen skapades från ett resursbehov', detail: `${order.personName} · ${order.dateStr} · ${order.shift.start}–${order.shift.end}`,
     }));
-  }, [addOrderActivity, addResourceNeedActivity, resourceNeeds, updateLinkedNeedWorkflowStatus]);
+  }, [addOrderActivity, addResourceNeedActivity, careAccessibleUnitIds, careCanManage, careCanStaff, careOrganisation, resourceNeeds, selectedCarePersona.name, updateLinkedNeedWorkflowStatus]);
+
+  const openSeriesFromNeeds = useCallback((needIds: string[]) => {
+    const selected = new Set(needIds);
+    openPassSeries(seriesTargetsFromNeeds(resourceNeeds.filter(need => selected.has(need.id) && need.status === 'Öppet'
+      && (!careOrganisation || careAccessibleUnitIds.has(careItemUnitId(need) ?? '')))));
+  }, [careAccessibleUnitIds, careOrganisation, openPassSeries, resourceNeeds]);
+
+  const commitPassSeries = useCallback((action: 'assign' | 'request', targetsOverride?: PassSeriesTarget[], candidateOverride?: SubstituteCandidate) => {
+    const targets = targetsOverride ?? seriesTargets;
+    if (!targets?.length || (action === 'assign' ? !careCanStaff : !careCanAssess && !careCanManage)) return;
+    if (targets.some(target => target.unitId !== targets[0].unitId || target.role !== targets[0].role
+      || !careAccessibleUnitIds.has(target.unitId)
+      || fills.some(fill => fill.personId === target.personId && fill.dateStr === target.dateStr)
+      || resourceNeeds.some(need => need.personId === target.personId && need.dateStr === target.dateStr && need.status === 'Tillsatt'))) return;
+    const candidate = action === 'assign' ? findSeriesCandidates(targets).find(item => item.id === (candidateOverride?.id ?? seriesCandidateId)) : undefined;
+    if (action === 'assign' && !candidate) return;
+    const needFor = (target: PassSeriesTarget): ResourceNeed => resourceNeeds.find(need => need.personId === target.personId && need.dateStr === target.dateStr && need.status !== 'Borttaget') ?? {
+      id: target.needId ?? `resource-need-${target.personId}|${target.dateStr}`,
+      personId: target.personId, personName: target.personName, role: target.role,
+      dateStr: target.dateStr, shift: target.shift, source: target.source, reason: target.reason,
+      status: 'Öppet', createdBy: selectedCarePersona.name, handledBy: 'Central bemanning',
+    };
+    const affected = targets.map(needFor);
+    const affectedIds = new Set(affected.map(need => need.id));
+    setResourceNeeds(previous => [
+      ...previous.filter(need => !affectedIds.has(need.id)),
+      ...affected.map(need => action === 'assign'
+        ? { ...need, status: 'Tillsatt' as const, workflowStatus: 'Tillsatt' as const, assignedSubstituteId: candidate!.id, assignedSubstituteName: candidate!.name }
+        : { ...need, status: 'Öppet' as const, workflowStatus: 'Beställd' as const, handledBy: 'Central bemanning' }),
+    ]);
+    if (action === 'assign') {
+      setFills(previous => [...previous, ...affected.map(need => ({
+        personId: need.personId, dateStr: need.dateStr, fillType: need.source === 'pass' ? 'extra' as const : 'substitute' as const,
+        person: { name: candidate!.name, role: candidate!.role }, substituteId: candidate!.id, shift: need.shift,
+      }))]);
+      setResourceOrders(previous => previous.map(order => affectedIds.has(order.id.replace(/^resource-order-/, ''))
+        ? { ...order, status: 'Tillsatt' as const, acceptedSubstituteId: candidate!.id, handledBy: 'Central bemanning' } : order));
+    } else {
+      setResourceOrders(previous => {
+        const byId = new Map(previous.map(order => [order.id, order]));
+        affected.forEach(need => byId.set(`resource-order-${need.id}`, {
+          id: `resource-order-${need.id}`, personId: need.personId, unitId: need.unitId, personName: need.personName, role: need.role,
+          dateStr: need.dateStr, shift: need.shift, resourceType: need.source === 'pass' ? 'extrapass' : 'vikarie',
+          status: 'Beställd', orderedBy: selectedCarePersona.name, handledBy: 'Central bemanning', invitedSubstitutes: [],
+        }));
+        return Array.from(byId.values());
+      });
+    }
+    affected.forEach(need => {
+      addResourceNeedActivity(need.id, { type: action === 'assign' ? 'assignment' : 'status', author: selectedCarePersona.name,
+        initials: 'DU', time: 'Just nu', text: action === 'assign' ? 'Passserie tillsatt' : 'Passserie skickad till central bemanning',
+        detail: `${need.dateStr} · ${need.shift.start}–${need.shift.end}${candidate ? ` · ${candidate.name}` : ''}` });
+      addPassActivity(`${need.personId}|${need.dateStr}`, { type: action === 'assign' ? 'assignment' : 'status', author: selectedCarePersona.name,
+        initials: 'DU', time: 'Just nu', text: action === 'assign' ? 'Pass tillsatt i serie' : 'Pass skickat till bemanning',
+        detail: candidate?.name ?? 'Central bemanning' });
+    });
+    setSeriesTargets(null);
+    setSelectedSeriesPassKeys([]);
+  }, [addPassActivity, addResourceNeedActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, fills, findSeriesCandidates, resourceNeeds, selectedCarePersona.name, seriesCandidateId, seriesTargets]);
 
   const handleAssignAllResourceNeeds = useCallback((needIds: string[]) => {
+    if (!careCanStaff) return;
     const selectedNeedIds = new Set(needIds);
     const openNeeds = resourceNeeds.filter(need => selectedNeedIds.has(need.id))
-      .filter(need => need.status === 'Öppet' && !need.workflowStatus);
+      .filter(need => need.status === 'Öppet' && !need.workflowStatus
+        && (!careOrganisation || careAccessibleUnitIds.has(careItemUnitId(need) ?? '')));
     if (openNeeds.length === 0) return;
-    const assignments = openNeeds.map((need, index) => ({
+    const usedSubstitutes = new Set<string>();
+    const assignments = (careOrganisation ? openNeeds.flatMap(need => {
+      const substitute = getAvailableSubs(need.shift, parseDate(need.dateStr), 1, effectiveAvailabilityOverrides, substituteAbsences, panelCandidates)
+        .find(candidate => candidate.role === need.role && !usedSubstitutes.has(`${candidate.id}|${need.dateStr}`));
+      if (!substitute) return [];
+      usedSubstitutes.add(`${substitute.id}|${need.dateStr}`);
+      return [{ need, substitute }];
+    }) : openNeeds.map((need, index) => ({
       need,
       substitute: SUBSTITUTE_CANDIDATES[index % SUBSTITUTE_CANDIDATES.length],
-    }));
+    }))) as Array<{ need: ResourceNeed; substitute: SubstituteCandidate }>;
     setFills(previous => [
       ...previous.filter(fill => !assignments.some(({ need }) => fill.personId === need.personId && fill.dateStr === need.dateStr)),
       ...assignments.map(({ need, substitute }) => ({
@@ -6375,20 +7437,23 @@ export const Schema = ({
       type: 'assignment', author: 'Systemet', initials: 'AI', time: 'Just nu',
       text: 'Resursbehov tillsattes automatiskt', detail: `${substitute.name} · ${substitute.role}`,
     }));
-  }, [addResourceNeedActivity, resourceNeeds]);
+  }, [addResourceNeedActivity, careAccessibleUnitIds, careCanStaff, careOrganisation, effectiveAvailabilityOverrides, panelCandidates, resourceNeeds, substituteAbsences]);
 
   const handleDirectAssignment = useCallback((personId: string, dateStr: string, shift: Shift, fillType: 'substitute' | 'extra', preferredCandidate?: SubstituteCandidate, remainingPassId?: string) => {
-    if (!resourceNeedPrototype) return;
+    const linkedNeed = resourceNeeds.find(need => need.personId === personId && need.dateStr === dateStr && need.status !== 'Borttaget');
+    if (!resourceNeedPrototype || !careCanStaff || (careOrganisation && !careAccessibleUnitIds.has(linkedNeed ? careItemUnitId(linkedNeed) ?? '' : CARE_STAFF_POSITION.get(personId)?.unitId ?? ''))) return;
     const employee = employees.find(item => item.id === personId);
     const remainingPass = remainingPassId ? remainingPasses.find(pass => pass.id === remainingPassId) : undefined;
-    if (!employee && !remainingPass) return;
+    if (!employee && !remainingPass && !linkedNeed) return;
     const date = parseDate(dateStr);
     const candidates = getAvailableSubs(shift, date, 1, effectiveAvailabilityOverrides, substituteAbsences, panelCandidates)
+      .filter(candidate => !careOrganisation || candidate.role === (employee?.role ?? linkedNeed?.role))
       .sort((a, b) => candidateRankScore(b, date, shift, effectiveAvailabilityOverrides, substituteAbsences)
         - candidateRankScore(a, date, shift, effectiveAvailabilityOverrides, substituteAbsences));
-    const invited = preferredCandidate ? [preferredCandidate] : candidates.slice(0, isActivityTimelineScenario ? 1 : 3);
+    const invited = preferredCandidate && (!careOrganisation || preferredCandidate.role === (employee?.role ?? linkedNeed?.role))
+      ? [preferredCandidate] : candidates.slice(0, isActivityTimelineScenario ? 1 : 3);
     const key = `${personId}|${dateStr}`;
-    const targetName = employee?.name ?? 'Pass kvar';
+    const targetName = employee?.name ?? (linkedNeed ? careWorkplace(personId, linkedNeed.unitId) : 'Pass kvar');
 
     addPassActivity(key, {
       type: 'system', author: 'Systemet', initials: 'AI', time: 'Just nu',
@@ -6464,10 +7529,10 @@ export const Schema = ({
       type: 'assignment', author: 'Systemet', initials: 'AI', time: 'Just nu',
       text: 'Tackade ja och tillsattes', detail: `${targetName} · ${dateStr} · ${shift.start}–${shift.end}`,
     });
-  }, [addPassActivity, addPersonActivity, addResourceNeedActivity, addSubstituteActivity, effectiveAvailabilityOverrides, employees, isActivityTimelineScenario, panelCandidates, remainingPasses, resourceNeedPrototype, resourceNeeds, setResourceNeeds, substituteAbsences]);
+  }, [addPassActivity, addPersonActivity, addResourceNeedActivity, addSubstituteActivity, careAccessibleUnitIds, careCanStaff, careOrganisation, effectiveAvailabilityOverrides, employees, isActivityTimelineScenario, panelCandidates, remainingPasses, resourceNeedPrototype, resourceNeeds, setResourceNeeds, substituteAbsences]);
 
   useEffect(() => {
-    if (!resourceNeedPrototype || !automation?.isAutomationActive) {
+    if (!resourceNeedPrototype || !automation?.isAutomationActive || !careCanStaff) {
       automationProcessedNeedIdsRef.current.clear();
       return;
     }
@@ -6477,6 +7542,23 @@ export const Schema = ({
       ? remainingPasses.find(pass => !pass.assignedSubstituteId && !automationProcessedNeedIdsRef.current.has(pass.id))
       : undefined;
     if (!openNeed && !openRemainingPass) return;
+    if (careOrganisation && openNeed) {
+      const group = nearbySeriesNeeds(openNeed, resourceNeeds);
+      if (group.length > 1) {
+        group.forEach(need => automationProcessedNeedIdsRef.current.add(need.id));
+        const targets = seriesTargetsFromNeeds(group);
+        const available = findSeriesCandidates(targets);
+        const candidate = automation.automationMode === 'free-then-confirm'
+          ? (automation.autoAssignFreeSubstitutes ? available.find(item => item.costLevel === 'Gratis') : undefined)
+          : available[0];
+        if (candidate) commitPassSeries('assign', targets, candidate);
+        else if (available.length > 0 && automation.automationMode === 'free-then-confirm' && automation.askBeforePaidSubstitutes) {
+          openPassSeries(targets);
+          setSeriesCandidateId(available[0].id);
+        }
+        return;
+      }
+    }
     const target = openNeed ?? openRemainingPass!;
     const isRemainingPass = !openNeed;
     const personId = isRemainingPass ? target.id : (target as ResourceNeed).personId;
@@ -6515,18 +7597,28 @@ export const Schema = ({
       targetDateStr: targetDate,
       targetShift,
       fillType: targetFillType,
-      unit: isRemainingPass ? (target as RemainingPass).unit : targetEmployee?.department ?? (target as ResourceNeed).role,
+      unit: isRemainingPass ? (target as RemainingPass).unit : careOrganisation ? careWorkplace(personId, (target as ResourceNeed).unitId) : targetEmployee?.department ?? (target as ResourceNeed).role,
       targetRemainingPassId: isRemainingPass ? target.id : undefined,
       unitLocked: isRemainingPass || isSchoolScenario(selectedOrganisation),
       costApproval: true,
     });
-  }, [automation, confirmState, effectiveAvailabilityOverrides, employees, handleDirectAssignment, isActivityTimelineScenario, panelCandidates, remainingPasses, resourceNeedPrototype, resourceNeeds, selectedOrganisation, substituteAbsences]);
+  }, [automation, careCanStaff, careOrganisation, commitPassSeries, confirmState, effectiveAvailabilityOverrides, employees, findSeriesCandidates, handleDirectAssignment, isActivityTimelineScenario, openPassSeries, panelCandidates, remainingPasses, resourceNeedPrototype, resourceNeeds, selectedOrganisation, substituteAbsences]);
 
   const handleResourceNeedAction = useCallback((needId: string, action: ResourceNeedAction) => {
     const need = resourceNeeds.find(item => item.id === needId);
     if (!need) return;
+    if (careOrganisation && !careAccessibleUnitIds.has(careItemUnitId(need) ?? '')) return;
+    if (careOrganisation && action.id !== 'open' && action.id !== 'comment') {
+      if (action.id === 'remove' && !careCanAssess && !careCanManage) return;
+      if (action.id === 'order' && !careCanManage && !careCanStaff) return;
+      if (['assign', 'find-substitute', 'assign-direct'].includes(action.id) && !careCanStaff) return;
+    }
     if (action.id === 'open') {
       setResourceNeedDetail(need);
+      return;
+    }
+    if (action.id === 'comment') {
+      openNeedComment([needId]);
       return;
     }
     if (action.id === 'remove') {
@@ -6552,10 +7644,18 @@ export const Schema = ({
       return;
     }
     if (action.id === 'order') handleCreateResourceOrderForNeed(need);
-  }, [addResourceNeedActivity, handleCreateResourceOrderForNeed, handleDirectAssignment, handleOpenResourceNeedAssignment, resourceNeedDetail, resourceNeeds]);
+  }, [addResourceNeedActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, careOrganisation, handleCreateResourceOrderForNeed, handleDirectAssignment, handleOpenResourceNeedAssignment, openNeedComment, resourceNeedDetail, resourceNeeds]);
+
+  useEffect(() => {
+    if (!pendingNewCareAction || !resourceNeeds.some(need => need.id === pendingNewCareAction.needId)) return;
+    if (handledNewCareActionRef.current === pendingNewCareAction.needId) return;
+    handledNewCareActionRef.current = pendingNewCareAction.needId;
+    handleResourceNeedAction(pendingNewCareAction.needId, pendingNewCareAction.action);
+    setPendingNewCareAction(null);
+  }, [handleResourceNeedAction, pendingNewCareAction, resourceNeeds]);
 
   const handleCreateAbsence = useCallback(() => {
-    if (!absenceDialogState) return;
+    if (!absenceDialogState || !careCanAssess) return;
     const { personId, personName, startDate, endDate, reason } = absenceDialogState;
     if (endDate < startDate) return;
 
@@ -6588,13 +7688,20 @@ export const Schema = ({
     }
     setAbsenceDialogState(null);
     setAbsenceVersion(version => version + 1);
-  }, [absenceDialogState, addPassActivity, addPersonActivity, automation?.isAutomationActive, createResourceNeed, getScheduleShift, resourceNeedPrototype]);
+  }, [absenceDialogState, addPassActivity, addPersonActivity, automation?.isAutomationActive, careCanAssess, createResourceNeed, getScheduleShift, resourceNeedPrototype]);
 
   const handleContextAction = useCallback((event: { itemData?: ContextAction }) => {
     const target = ctxRef.current;
     const selectedAction = event.itemData;
     const action = selectedAction?.id;
     if (!target || !selectedAction || selectedAction.disabled || !action) return;
+    if (careOrganisation) {
+      if (!careAccessibleUnitIds.has(CARE_STAFF_POSITION.get(target.personId)?.unitId ?? '')) return;
+      if (action !== 'show-details'
+        && !(careCanAssess && ['primary', 'make-vacancy', 'create-absence'].includes(action))
+        && !((careCanManage || careCanStaff) && action === 'order-resource')
+        && !(careCanStaff && ['find-substitute', 'find-activity-substitute', 'assign-direct'].includes(action))) return;
+    }
     const remainingPass = remainingPasses.find(pass => pass.id === target.personId && pass.dateStr === target.dateStr);
     if (action === 'find-activity-substitute' && selectedAction.activity) {
       const activity = selectedAction.activity;
@@ -6628,8 +7735,8 @@ export const Schema = ({
       const key = `${target.personId}|${target.dateStr}`;
       const targetShift = getScheduleShift(target.personId, parseDate(target.dateStr), 'alla');
       if (resourceNeedPrototype && targetShift) {
-        if (RUNTIME_ABSENCE_SHIFTS[key] && RUNTIME_ABSENCE_REASONS[key] !== 'Sjuk') return;
-        createResourceNeed(target.personId, target.dateStr, targetShift, RUNTIME_ABSENCE_REASONS[key], RUNTIME_ABSENCE_SHIFTS[key] ? 'frånvaro' : 'vakans', true);
+        if (!careOrganisation && RUNTIME_ABSENCE_SHIFTS[key] && RUNTIME_ABSENCE_REASONS[key] !== 'Sjuk') return;
+        createResourceNeed(target.personId, target.dateStr, targetShift, RUNTIME_ABSENCE_REASONS[key], careOrganisation ? 'vakans' : RUNTIME_ABSENCE_SHIFTS[key] ? 'frånvaro' : 'vakans', true);
         return;
       }
       setVacancyKeys(previous => previous.includes(key) ? previous : [...previous, key]);
@@ -6654,7 +7761,7 @@ export const Schema = ({
     if (action === 'primary') {
       if (resourceNeedPrototype) {
         const shift = getScheduleShift(target.personId, parseDate(target.dateStr), 'alla');
-        if (shift) createResourceNeed(target.personId, target.dateStr, shift, undefined, 'pass');
+        if (shift) createResourceNeed(target.personId, target.dateStr, shift, undefined, careOrganisation ? 'vakans' : 'pass');
         return;
       }
       if (target.type === 'vacant') handleOpenVacancyPanel(target.personId, target.dateStr);
@@ -6683,7 +7790,7 @@ export const Schema = ({
         getColorScheme(target.personId, target.dateStr, fills, vacancyKeys),
       );
     }
-  }, [addPassActivity, createResourceNeed, employees, fills, getScheduleShift, handleDirectAssignment, handleOpenDetail, handleOpenExtraPanel, handleOpenRemainingPassPanel, handleOpenScheduleActivityPanel, handleOpenVacancyPanel, handleOpenResourceOrderDialog, navigateTo, openSicknessDialog, remainingPasses, resourceNeedPrototype, selectedOrganisation, vacancyKeys]);
+  }, [addPassActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, careOrganisation, createResourceNeed, employees, fills, getScheduleShift, handleDirectAssignment, handleOpenDetail, handleOpenExtraPanel, handleOpenRemainingPassPanel, handleOpenScheduleActivityPanel, handleOpenVacancyPanel, handleOpenResourceOrderDialog, navigateTo, openSicknessDialog, remainingPasses, resourceNeedPrototype, selectedOrganisation, vacancyKeys]);
 
   const handlePassDetailContextAction = useCallback((action: ContextAction) => {
     if (!detailState) return;
@@ -6803,11 +7910,11 @@ export const Schema = ({
       const dragPayload = event.dataTransfer.getData('resourceNeedPass') || event.dataTransfer.getData('text/plain');
       if (!dragPayload) return;
       const target = JSON.parse(dragPayload) as { personId?: string; dateStr?: string; shift?: Shift };
-      if (target.personId && target.dateStr && target.shift) createResourceNeed(target.personId, target.dateStr, target.shift, undefined, 'pass');
+      if (target.personId && target.dateStr && target.shift) createResourceNeed(target.personId, target.dateStr, target.shift, undefined, careOrganisation ? 'vakans' : 'pass');
     } catch {
       // Ignore drops from other draggable elements.
     }
-  }, [createResourceNeed, resourceNeedPrototype]);
+  }, [careOrganisation, createResourceNeed, resourceNeedPrototype]);
 
   // ── Sub rows (substitutes / extra staff) ──
   const getSubRows = useCallback((empId: string) =>
@@ -6824,15 +7931,34 @@ export const Schema = ({
   const isResourceNeedAcute = useCallback((need: ResourceNeed) =>
     need.dateStr === TODAY_STR || isAkutShift(need.personId, need.dateStr, selectedOrganisation),
   [selectedOrganisation]);
-  const activeResourceOrders = resourceOrders.filter(order => order.status !== 'Avbruten');
+  const visibleResourceNeeds = careOrganisation ? resourceNeeds.filter(need =>
+    careAccessibleUnitIds.has(careItemUnitId(need) ?? '')) : resourceNeeds;
+  const visibleResourceOrders = careOrganisation ? resourceOrders.filter(order =>
+    careAccessibleUnitIds.has(careItemUnitId(order) ?? '')) : resourceOrders;
+  const selectedCareUnitIds = new Set(filteredEmployees.map(employee => employee.unitId).filter((id): id is string => Boolean(id)));
+  const selectedCarePersonIds = new Set(filteredEmployees.map(employee => employee.id));
+  const scheduleResourceNeeds = careOrganisation ? visibleResourceNeeds.filter(need =>
+    selectedCareUnitIds.has(careItemUnitId(need) ?? '')) : visibleResourceNeeds;
+  const scheduleResourceOrders = careOrganisation ? visibleResourceOrders.filter(order =>
+    selectedCareUnitIds.has(careItemUnitId(order) ?? '')) : visibleResourceOrders;
+  const scheduleOrgOptions = careOrganisation ? resourceBoardOrgOptions.filter(option => option.personIds.some(id =>
+    selectedCarePersonIds.has(id)) || option.unitIds?.some(id => selectedCareUnitIds.has(id))) : resourceBoardOrgOptions;
+  const openCreateVacancy = (unitId?: string) => {
+    if (!careOrganisation || !careCanAssess) return;
+    const preferred = unitId && careAccessibleUnitIds.has(unitId) ? unitId
+      : selectedCareUnitIds.size === 1 ? [...selectedCareUnitIds][0]
+        : selectedCarePersona.unitIds?.find(id => careAccessibleUnitIds.has(id)) ?? careAccessibleUnits[0]?.id;
+    if (preferred) setNewVacancyUnitId(preferred);
+  };
+  const activeResourceOrders = visibleResourceOrders.filter(order => order.status !== 'Avbruten');
   const activeResourceOrderIds = new Set(activeResourceOrders.map(order => order.id));
   const resourceNeedBoardCount = activeResourceOrders.length
-    + resourceNeeds.filter(need => need.status !== 'Borttaget' && !activeResourceOrderIds.has(`resource-order-${need.id}`)).length;
+    + visibleResourceNeeds.filter(need => need.status !== 'Borttaget' && !activeResourceOrderIds.has(`resource-order-${need.id}`)).length;
 
   // ─── Render ───────────────────────────────────────────────────────────────
 
   return (
-    <PageLayout title={activeView === 'schema' ? 'Schema' : activeView === 'orders' ? 'Bemanning' : 'Resursbehov'} breadcrumbItems={breadcrumbItems} hideCaseActivityButton={resourceNeedPrototype}>
+    <PageLayout title={activeView === 'schema' ? 'Schema' : activeView === 'orders' ? careOrganisation ? 'Beställningar' : 'Bemanning' : careOrganisation ? 'Vakanser' : 'Resursbehov'} breadcrumbItems={breadcrumbItems} hideCaseActivityButton={resourceNeedPrototype}>
       <div className="col-12">
         <div className={`schema-page-wrapper${subPanelOpen ? ' schema-page-has-panel' : ''}${alwaysShowResourceNeeds ? ' schema-page-hospital' : ''}`} data-feedback-anchor="schema-page" data-feedback-view-context={`${activeView}:${period}:${toDateStr(viewStart)}`}>
 
@@ -6850,20 +7976,21 @@ export const Schema = ({
               />
             : <div className="schema-view-switcher" role="tablist" aria-label="Välj vy">
                 <button type="button" className={activeView === 'schema' ? 'active' : ''} onClick={() => setActiveView('schema')}><i className="fa-solid fa-calendar-days" /> Schema</button>
-                <button type="button" className={activeView === 'orders' ? 'active' : ''} onClick={() => setActiveView('orders')}><i className="fa-solid fa-users" /> Bemanning <span>{resourceNeedPrototype ? resourceNeedBoardCount : resourceOrders.length}</span></button>
+                <button type="button" className={activeView === 'orders' ? 'active' : ''} onClick={() => setActiveView('orders')}><i className="fa-solid fa-users" /> {careOrganisation ? 'Beställningar' : 'Bemanning'} <span>{resourceNeedPrototype ? resourceNeedBoardCount : resourceOrders.length}</span></button>
               </div>}
 
           {activeView === 'orders' ? (
             <div className="schema-orders-page-view">
               {resourceNeedPrototype
                 ? <ResourceOrdersKanban
-                    needs={resourceNeeds}
-                    orders={resourceOrders}
+                    needs={visibleResourceNeeds}
+                    orders={visibleResourceOrders}
                     unreadMessageEntities={unreadMessageEntities}
-                    orgOptions={resourceBoardOrgOptions}
+                    messageEntities={messageEntities}
+                    orgOptions={resourceBoardOrgOptions} carePermissions={careOrganisation ? { assess: careCanAssess, manage: careCanManage, staff: careCanStaff } : undefined}
                     activityKinds={resourceBoardActivityKinds}
-                    hospitalMode={alwaysShowResourceNeeds}
-                    selectedRoleId={selectedRoleId}
+                    hospitalMode={alwaysShowResourceNeeds} careMode={careOrganisation}
+                    selectedRoleId={careOrganisation ? 'admin' : selectedRoleId}
                     getActivitiesForPerson={(personId, dateStr) => getCellActivities(personId, parseDate(dateStr))}
                     isAcuteNeed={isResourceNeedAcute}
                     onClose={() => setActiveView('schema')}
@@ -6872,20 +7999,22 @@ export const Schema = ({
                     onOpenNeed={setResourceNeedDetail}
                     onOpenOrder={setOrderDetail}
                     onChooseSubstitute={handleOpenOrderSubstitutePanel}
-                    onOpenSubstitute={handleOpenSubstituteDetails}
-                    onShowSubstitutes={alwaysShowResourceNeeds ? handleOpenCandidatesFromSelection : handleOpenAllSubstitutes}
+                    onOpenSubstitute={careCanStaff ? handleOpenSubstituteDetails : undefined}
+                    onShowSubstitutes={careCanStaff ? alwaysShowResourceNeeds ? handleOpenCandidatesFromSelection : handleOpenAllSubstitutes : undefined}
                     candidateButtonLabel={alwaysShowResourceNeeds ? 'Kandidater' : undefined}
                     onMoveNeed={handleMoveNeedOnBoard}
                     onMoveOrder={handleMoveOrderOnBoard}
                     onReturnOrderToNeed={handleReturnOrderToNeed}
                     onRegisterResponses={handleRegisterOrderResponses}
                     onTakeBackOrder={handleTakeBackOrder}
+                    onOpenSeries={careOrganisation ? openSeriesFromNeeds : undefined}
+                    onCreateVacancy={careOrganisation ? openCreateVacancy : undefined}
                   />
-                : <ResourceOrdersList orders={resourceOrders} unreadMessageEntities={unreadMessageEntities} selectedOrderId={highlightedOrderId} selectedPersonId={highlightedPersonId} relatedOrderIds={relatedOrderIds} onSelectOrder={selectResourceOrder} onSelectPerson={selectOrderPerson} onClose={() => setActiveView('schema')} onAction={handleOrderAction} onOpenDetails={setOrderDetail} onChooseSubstitute={alwaysShowResourceNeeds ? handleOpenCandidatesFromSelection : handleOpenAllSubstitutes} onOpenSubstitute={handleOpenSubstituteDetails} candidateButtonLabel={alwaysShowResourceNeeds ? 'Kandidater' : undefined} />}
+                : <ResourceOrdersList orders={visibleResourceOrders} unreadMessageEntities={unreadMessageEntities} messageEntities={messageEntities} selectedOrderId={highlightedOrderId} selectedPersonId={highlightedPersonId} relatedOrderIds={relatedOrderIds} onSelectOrder={selectResourceOrder} onSelectPerson={selectOrderPerson} onClose={() => setActiveView('schema')} onAction={handleOrderAction} onOpenDetails={setOrderDetail} onChooseSubstitute={alwaysShowResourceNeeds ? handleOpenCandidatesFromSelection : handleOpenAllSubstitutes} onOpenSubstitute={careCanStaff ? handleOpenSubstituteDetails : undefined} candidateButtonLabel={alwaysShowResourceNeeds ? 'Kandidater' : undefined} careMode={careOrganisation} />}
             </div>
           ) : activeView === 'resource-needs' ? (
             <div className="schema-orders-page-view">
-              <ResourceNeedsList needs={resourceNeeds} orders={resourceOrders} unreadMessageEntities={unreadMessageEntities} orgOptions={resourceBoardOrgOptions} selectedRoleId={selectedRoleId} selectedNeedId={highlightedNeedId} selectedOrderId={highlightedOrderId} relatedNeedIds={relatedNeedIds} relatedOrderIds={relatedOrderIds} onSelectNeed={selectResourceNeed} onSelectOrder={selectResourceOrder} onClose={() => setActiveView('schema')} onOpenDetails={setResourceNeedDetail} onOpenOrder={setOrderDetail} onOpenSubstitute={handleOpenSubstituteDetails} onAction={handleResourceNeedAction} onOrderAction={handleOrderAction} onDropPass={handleResourceNeedDrop} onOrderAll={handleOrderAllResourceNeeds} onAssignAll={isActivityTimelineScenario ? undefined : handleAssignAllResourceNeeds} />
+              <ResourceNeedsList needs={visibleResourceNeeds} orders={visibleResourceOrders} unreadMessageEntities={unreadMessageEntities} messageEntities={messageEntities} orgOptions={resourceBoardOrgOptions} carePermissions={careOrganisation ? { assess: careCanAssess, manage: careCanManage, staff: careCanStaff } : undefined} selectedRoleId={careOrganisation ? 'admin' : selectedRoleId} selectedNeedId={highlightedNeedId} selectedOrderId={highlightedOrderId} relatedNeedIds={relatedNeedIds} relatedOrderIds={relatedOrderIds} onSelectNeed={selectResourceNeed} onSelectOrder={selectResourceOrder} onClose={() => setActiveView('schema')} onOpenDetails={setResourceNeedDetail} onOpenOrder={setOrderDetail} onOpenSubstitute={careCanStaff ? handleOpenSubstituteDetails : undefined} onAction={handleResourceNeedAction} onOrderAction={handleOrderAction} onDropPass={handleResourceNeedDrop} onOrderAll={handleOrderAllResourceNeeds} onAssignAll={isActivityTimelineScenario ? undefined : handleAssignAllResourceNeeds} onOpenSeries={careOrganisation ? openSeriesFromNeeds : undefined} onComment={openNeedComment} onCreateVacancy={careOrganisation ? openCreateVacancy : undefined} getActivitiesForPerson={(personId, dateStr) => getCellActivities(personId, parseDate(dateStr))} />
             </div>
           ) : <>
 
@@ -6899,9 +8028,16 @@ export const Schema = ({
                 value={selectedGroups}
                 onValueChanged={e => {
                   const next = e.value ?? [];
+                  if (careOrganisation) {
+                    setSelectedGroups(next.length === 0 ? [CARE_ALL_GROUP_ID]
+                      : next.includes(CARE_ALL_GROUP_ID) && next.length > 1
+                        ? selectedGroups.includes(CARE_ALL_GROUP_ID) ? next.filter(id => id !== CARE_ALL_GROUP_ID) : [CARE_ALL_GROUP_ID]
+                        : next);
+                    return;
+                  }
                   setSelectedGroups(alwaysShowResourceNeeds && next.length > 1 && next.includes('alla') ? next.filter(id => id !== 'alla') : next);
                 }}
-                placeholder="Välj urval..."
+                placeholder={careOrganisation ? 'Välj omsorgsenhet eller område...' : 'Välj urval...'}
                 showSelectionControls={true}
                 multiline={false}
                 stylingMode="outlined"
@@ -6909,7 +8045,7 @@ export const Schema = ({
               />
             </div>
             {hasActivityTimeline && <TagBox
-              dataSource={alwaysShowResourceNeeds ? HOSPITAL_ACTIVITY_FILTERS : PRESCHOOL_ACTIVITY_FILTERS}
+              dataSource={careOrganisation ? CARE_ACTIVITY_FILTERS : alwaysShowResourceNeeds ? HOSPITAL_ACTIVITY_FILTERS : PRESCHOOL_ACTIVITY_FILTERS}
               displayExpr="label"
               valueExpr="id"
               inputAttr={{ 'aria-label': 'Filtrera aktivitetstyper' }}
@@ -6950,7 +8086,7 @@ export const Schema = ({
             />
             {alwaysShowResourceNeeds && <div className="schema-filter-inline-checks">
               <CheckBox value={showAbsences} onValueChanged={e => setShowAbsences(Boolean(e.value))} text="Visa Frånvaro" />
-              <CheckBox value={showResourceNeeds} onValueChanged={e => setShowResourceNeeds(Boolean(e.value))} text="Visa Resursbehov" />
+              <CheckBox value={showResourceNeeds} onValueChanged={e => setShowResourceNeeds(Boolean(e.value))} text={careOrganisation ? 'Visa vakanser' : 'Visa Resursbehov'} />
             </div>}
             <div className="schema-filter-spacer" />
             {resourceNeedPrototype && automation && (
@@ -7027,9 +8163,14 @@ export const Schema = ({
                 width={155}
                 stylingMode="outlined"
               />
+              {careOrganisation && selectedSeriesPassKeys.length > 0 && <div className="schema-series-selection-actions" role="status">
+                <span>{selectedSeriesPassKeys.length} pass markerade</span>
+                <button type="button" className="btn-primary" onClick={openSelectedScheduleSeries}>Hantera passserie</button>
+                <button type="button" className="btn-secondary" onClick={() => setSelectedSeriesPassKeys([])}>Rensa</button>
+              </div>}
             </div>
             {hasActivityTimeline && <div className="schema-activity-legend schema-activity-legend-top" aria-label="Aktivitetstyper och tillgänglighet">
-              {Object.entries(alwaysShowResourceNeeds ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES).map(([kind, activityType]) => <span key={kind}><i className={`schema-activity-legend-swatch ${activityType.className}`} />{activityType.label}</span>)}
+              {Object.entries(careOrganisation ? CARE_ACTIVITY_TYPES : alwaysShowResourceNeeds ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES).map(([kind, activityType]) => <span key={kind}><i className={`schema-activity-legend-swatch ${activityType.className}`} />{activityType.label}</span>)}
               <span><i className="schema-activity-legend-swatch schema-activity-availability-swatch" />Tillgänglig vikarie</span>
               <span><i className="schema-activity-legend-swatch schema-activity-absence-swatch" />Frånvaro</span>
             </div>}
@@ -7046,7 +8187,18 @@ export const Schema = ({
               </colgroup>
               <thead>
                 <tr>
-                  <th className="schema-header-cell schema-employee-header">{isActivityTimelineScenario || alwaysShowResourceNeeds ? 'Medarbetare' : 'Aktivitet / medarbetare'}</th>
+                  <th className="schema-header-cell schema-employee-header">{careOrganisation
+                    ? <div className="care-employee-header-sort">
+                        <span>Medarbetare</span>
+                        <select value={careEmployeeSort} onChange={event => setCareEmployeeSort(event.currentTarget.value as CareEmployeeSortMode)}
+                          aria-label="Sortera medarbetare" title={`Pass och frånvaro avser ${fmtDay(careSortDay)}`}>
+                          <option value="unit-role">Enhet och roll</option>
+                          <option value="day-pass">{careSortDayStr === TODAY_STR ? 'Pass idag först' : `Pass ${fmtShort(careSortDay)} först`}</option>
+                          <option value="name">Namn A–Ö</option>
+                          <option value="absence">Frånvaro först</option>
+                        </select>
+                      </div>
+                    : isActivityTimelineScenario || alwaysShowResourceNeeds ? 'Medarbetare' : 'Aktivitet / medarbetare'}</th>
                   {columns.map((col, i) => {
                     const ds      = toDateStr(col.date);
                     const isToday = ds === TODAY_STR;
@@ -7128,7 +8280,7 @@ export const Schema = ({
                             data-ctx-type={isTargetDay && isVacant ? 'vacant' : undefined}
                             onClick={event => selectScheduleObject(pass.id, dateStr, event.target)}
                             onDoubleClick={isTargetDay ? () => handleOpenDetail(pass.id, 'Pass kvar', pass.unit, dateStr, pass.shift, isVacant ? 'vacant' : 'filled') : undefined}>
-                            {unreadMessageEntities.has(`pass:${pass.id}|${dateStr}`) && <NewMessageIndicator className="schema-new-message-indicator-cell" />}
+                            <MessageIndicator hasMessages={messageEntities.has(`pass:${pass.id}|${dateStr}`)} unread={unreadMessageEntities.has(`pass:${pass.id}|${dateStr}`)} className="schema-new-message-indicator-cell" />
                             {isTargetDay && isVacant && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för vakans, ${dateStr}`} />}
                             {isTargetDay && <ActivityTimelineCell
                               shift={pass.shift}
@@ -7157,7 +8309,7 @@ export const Schema = ({
                   const emp = row.employee;
                   const subRows = viewType === 'day-columns' && !alwaysShowResourceNeeds ? getSubRows(emp.id) : [];
                   const employeeIndex = employees.findIndex(employee => employee.id === emp.id);
-                  const hasPoolInView = columns.some(column => hasPoolDuty(employeeIndex, column.date));
+                  const hasPoolInView = !careOrganisation && columns.some(column => hasPoolDuty(employeeIndex, column.date));
                   return (
                     <React.Fragment key={emp.id}>
                       {/* Employee row */}
@@ -7165,7 +8317,7 @@ export const Schema = ({
                         <td
                           className={`schema-employee-cell schema-org-employee-cell schema-person-context-cell${alwaysShowResourceNeeds ? ' schema-preschool-employee-cell' : ''}${highlightedPersonId === emp.id ? ' schema-schedule-person-selected' : ''}`}
                           data-feedback-anchor={`schedule-person:${emp.id}`}
-                          style={{ paddingLeft: alwaysShowResourceNeeds ? 12 : 106 }}
+                          style={{ paddingLeft: careOrganisation ? 12 : alwaysShowResourceNeeds ? 12 : 106 }}
                           data-person-id={emp.id}
                           onClick={() => selectSchedulePerson(emp.id)}
                           onContextMenu={() => setPersonContextId(emp.id)}
@@ -7178,7 +8330,11 @@ export const Schema = ({
                                 <span className="schema-employee-copy">
                                   <span className={`schema-employee-name${unreadMessageEntities.has(`person:${emp.id}`) ? ' has-unread-message' : ''}`}>{hasPoolInView && <i className="schema-pool-dot" title="Samverkanspass i aktuell period" />} {emp.name} {unreadMessageEntities.has(`person:${emp.id}`) && <NewMessageIndicator className="schema-new-message-indicator-person" />}</span>
                                   <span className="schema-employee-role">{emp.role}</span>
-                                  <span className="schema-employee-organisation-chip"><i className="fa-solid fa-location-dot" />{emp.organisation}</span>
+                                  {careOrganisation
+                                    ? <span className="schema-care-employee-unit" title={`${emp.department}, ${CARE_REGION_LABELS.get(emp.region!)}`}>
+                                        {emp.department}, {CARE_REGION_LABELS.get(emp.region!)}
+                                      </span>
+                                    : <span className="schema-employee-organisation-chip" title={emp.organisation}><i className="fa-solid fa-location-dot" />{emp.organisation}</span>}
                                 </span>
                               </div>
                             : <>
@@ -7191,6 +8347,7 @@ export const Schema = ({
                         {columns.map((col, ci) => {
                           const ds    = toDateStr(col.date);
                           const hasUnreadPassMessage = unreadMessageEntities.has(`pass:${emp.id}|${ds}`);
+                          const hasPassMessage = messageEntities.has(`pass:${emp.id}|${ds}`);
                           const shift = getScheduleShift(emp.id, col.date, selectedPass);
                           const previousDate = addDays(col.date, -1);
                           const previousDateStr = toDateStr(previousDate);
@@ -7328,6 +8485,7 @@ export const Schema = ({
                                   col.isWeekend ? 'schema-weekend-cell' : '',
                                   ds === TODAY_STR ? 'schema-today-col' : '',
                                   ctxType ? 'schema-ctx-cell' : '',
+                                  selectedSeriesPassKeys.includes(`${emp.id}|${ds}`) ? 'schema-series-pass-selected' : '',
                                   highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : '',
                                 ].filter(Boolean).join(' ')}
                                 data-feedback-anchor={`schedule-cell:${emp.id}:${ds}`}
@@ -7335,10 +8493,10 @@ export const Schema = ({
                                 data-date-str={ds}
                                 data-ctx-type={ctxType}
                                 data-activities={JSON.stringify(allActivities)}
-                                onClick={event => selectScheduleObject(emp.id, ds, event.target)}
+                                onClick={event => { if (!handleScheduleSeriesClick(event, emp.id, ds)) selectScheduleObject(emp.id, ds, event.target); }}
                                 onDoubleClick={shift ? () => handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, color) : undefined}
                               >
-                                {hasUnreadPassMessage && <NewMessageIndicator className="schema-new-message-indicator-cell" />}
+                                <MessageIndicator hasMessages={hasPassMessage} unread={hasUnreadPassMessage} className="schema-new-message-indicator-cell" />
                                 {ctxType && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för ${emp.name}, ${ds}`} />}
                                 <ActivityTimelineCell
                                   shift={shift}
@@ -7357,7 +8515,7 @@ export const Schema = ({
                                   isOrdered={Boolean(activeScheduleOrder && activeScheduleOrder.status !== 'Tillsatt')}
                                   resourceStatus={hasScheduleResourceStatus}
                                   isPast={ds < TODAY_STR}
-                                  hospitalMode={alwaysShowResourceNeeds}
+                                  hospitalMode={alwaysShowResourceNeeds} careMode={careOrganisation}
                                   selectedActivityId={highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds ? highlightedScheduleObject.activityId : undefined}
                                   carryInShift={nightCarryColor ? previousShift : null}
                                   carryInActivities={carryInActivities}
@@ -7380,14 +8538,14 @@ export const Schema = ({
                             return (
                               <td
                                 key={ci}
-                                className={['schema-month-col-cell', col.isWeekend ? 'schema-weekend-cell' : '', ds === TODAY_STR ? 'schema-today-col' : '', ctxType ? 'schema-ctx-cell' : '', nightCarryColor ? 'schema-night-carry-cell' : '', highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : ''].filter(Boolean).join(' ')}
+                                className={['schema-month-col-cell', col.isWeekend ? 'schema-weekend-cell' : '', ds === TODAY_STR ? 'schema-today-col' : '', ctxType ? 'schema-ctx-cell' : '', nightCarryColor ? 'schema-night-carry-cell' : '', selectedSeriesPassKeys.includes(`${emp.id}|${ds}`) ? 'schema-series-pass-selected' : '', highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : ''].filter(Boolean).join(' ')}
                                 data-feedback-anchor={`schedule-cell:${emp.id}:${ds}`}
                                 data-person-id={emp.id}
                                 data-date-str={ds}
                                 data-ctx-type={ctxType}
-                                onClick={event => selectScheduleObject(emp.id, ds, event.target)}
+                                onClick={event => { if (!handleScheduleSeriesClick(event, emp.id, ds)) selectScheduleObject(emp.id, ds, event.target); }}
                               >
-                                {hasUnreadPassMessage && <NewMessageIndicator className="schema-new-message-indicator-cell" />}
+                                <MessageIndicator hasMessages={hasPassMessage} unread={hasUnreadPassMessage} className="schema-new-message-indicator-cell" />
                                 {ctxType && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för ${emp.name}, ${ds}`} />}
                                 {nightCarryColor && <NightPassCarryIn color={nightCarryColor} compact />}
                                 {shift && (
@@ -7395,17 +8553,17 @@ export const Schema = ({
                                     className={['schema-ctx-wrapper', ctxType ? `schema-ctx-${ctxType}` : '', subPanelOpen ? 'schema-drop-target' : ''].filter(Boolean).join(' ')}
                                     role="button"
                                     tabIndex={0}
-                                    aria-label={`${emp.name}, ${ds}, pass ${shift.start} till ${shift.end}, ${color === 'absence' ? 'frånvaro' : color === 'vacant' ? (resourceNeedPrototype ? 'resursbehov' : 'vakans') : color === 'filled' ? 'tillsatt' : 'schemalagt pass'}. Visa passdetaljer.`}
+                                    aria-label={`${emp.name}, ${ds}, pass ${shift.start} till ${shift.end}, ${isAbsent ? 'frånvaro' : color === 'vacant' ? (resourceNeedPrototype ? 'behov' : 'vakans') : color === 'filled' ? 'tillsatt' : 'schemalagt pass'}. Visa passdetaljer.`}
                                     draggable={resourceNeedPrototype}
                                     onDragStart={event => handleSchedulePassDragStart(event, emp.id, ds, shift)}
                                     data-person-id={ctxType ? emp.id : undefined}
                                     data-date-str={ctxType  ? ds     : undefined}
                                     data-ctx-type={ctxType  ? ctxType : undefined}
-                                    onDoubleClick={() => handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, color)}
+                                    onDoubleClick={() => handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, careOrganisation && isAbsent ? 'absence' : color)}
                                     onKeyDown={event => {
                                       if (event.key === 'Enter' || event.key === ' ') {
                                         event.preventDefault();
-                                        handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, color);
+                                        handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, careOrganisation && isAbsent ? 'absence' : color);
                                       }
                                     }}
                                     onDragOver={handleCellDragOver}
@@ -7426,14 +8584,15 @@ export const Schema = ({
                               ds === TODAY_STR ? 'schema-today-col' : '',
                               ctxType ? 'schema-ctx-cell' : '',
                               nightCarryColor ? 'schema-night-carry-cell' : '',
+                              selectedSeriesPassKeys.includes(`${emp.id}|${ds}`) ? 'schema-series-pass-selected' : '',
                               highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : '',
                             ].filter(Boolean).join(' ')}
                             data-person-id={emp.id}
                             data-date-str={ds}
                             data-ctx-type={ctxType}
-                            onClick={event => selectScheduleObject(emp.id, ds, event.target)}
+                            onClick={event => { if (!handleScheduleSeriesClick(event, emp.id, ds)) selectScheduleObject(emp.id, ds, event.target); }}
                             >
-                              {hasUnreadPassMessage && <NewMessageIndicator className="schema-new-message-indicator-cell" />}
+                              <MessageIndicator hasMessages={hasPassMessage} unread={hasUnreadPassMessage} className="schema-new-message-indicator-cell" />
                               {ctxType && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för ${emp.name}, ${ds}`} />}
                               {nightCarryColor && <NightPassCarryIn color={nightCarryColor} />}
                               {hasPoolDuty(employeeIndex, col.date) && <i className="schema-pool-day-dot" title="Samverkanspass" />}
@@ -7442,17 +8601,17 @@ export const Schema = ({
                                   className={['schema-ctx-wrapper', ctxType ? `schema-ctx-${ctxType}` : '', subPanelOpen ? 'schema-drop-target' : ''].filter(Boolean).join(' ')}
                                   role="button"
                                   tabIndex={0}
-                                  aria-label={`${emp.name}, ${ds}, pass ${shift.start} till ${shift.end}, ${color === 'absence' ? 'frånvaro' : color === 'vacant' ? (resourceNeedPrototype ? 'resursbehov' : 'vakans') : color === 'filled' ? 'tillsatt' : 'schemalagt pass'}. Visa passdetaljer.`}
+                                  aria-label={`${emp.name}, ${ds}, pass ${shift.start} till ${shift.end}, ${isAbsent ? 'frånvaro' : color === 'vacant' ? (resourceNeedPrototype ? 'behov' : 'vakans') : color === 'filled' ? 'tillsatt' : 'schemalagt pass'}. Visa passdetaljer.`}
                                   draggable={resourceNeedPrototype}
                                   onDragStart={event => handleSchedulePassDragStart(event, emp.id, ds, shift)}
                                   data-person-id={ctxType ? emp.id  : undefined}
                                   data-date-str={ctxType  ? ds      : undefined}
                                   data-ctx-type={ctxType  ? ctxType : undefined}
-                                  onDoubleClick={() => handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, color)}
+                                  onDoubleClick={() => handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, careOrganisation && isAbsent ? 'absence' : color)}
                                   onKeyDown={event => {
                                     if (event.key === 'Enter' || event.key === ' ') {
                                       event.preventDefault();
-                                      handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, color);
+                                      handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, careOrganisation && isAbsent ? 'absence' : color);
                                     }
                                   }}
                                   onDragOver={handleCellDragOver}
@@ -7521,11 +8680,67 @@ export const Schema = ({
             </table>
           </div>, document.body)}
           </div>
-          {showOrders && <ResourceOrdersList orders={resourceOrders} unreadMessageEntities={unreadMessageEntities} selectedOrderId={highlightedOrderId} selectedPersonId={highlightedPersonId} relatedOrderIds={relatedOrderIds} onSelectOrder={selectResourceOrder} onSelectPerson={selectOrderPerson} onClose={() => setShowOrders(false)} onAction={handleOrderAction} onOpenDetails={setOrderDetail} onChooseSubstitute={alwaysShowResourceNeeds ? handleOpenCandidatesFromSelection : handleOpenAllSubstitutes} onOpenSubstitute={handleOpenSubstituteDetails} candidateButtonLabel={alwaysShowResourceNeeds ? 'Kandidater' : undefined} />}
-          {resourceNeedPrototype && (showResourceNeeds || alwaysShowResourceNeeds) && <ResourceNeedsList needs={resourceNeeds} orders={resourceOrders} unreadMessageEntities={unreadMessageEntities} orgOptions={resourceBoardOrgOptions} selectedRoleId={selectedRoleId} selectedNeedId={highlightedNeedId} selectedOrderId={highlightedOrderId} relatedNeedIds={relatedNeedIds} relatedOrderIds={relatedOrderIds} onSelectNeed={selectResourceNeed} onSelectOrder={selectResourceOrder} onClose={alwaysShowResourceNeeds ? undefined : () => setShowResourceNeeds(false)} onOpenDetails={setResourceNeedDetail} onOpenOrder={setOrderDetail} onOpenSubstitute={handleOpenSubstituteDetails} onAction={handleResourceNeedAction} onOrderAction={handleOrderAction} onDropPass={handleResourceNeedDrop} onOrderAll={handleOrderAllResourceNeeds} onAssignAll={alwaysShowResourceNeeds || !isActivityTimelineScenario ? handleAssignAllResourceNeeds : undefined} />}
+          {showOrders && <ResourceOrdersList orders={visibleResourceOrders} unreadMessageEntities={unreadMessageEntities} messageEntities={messageEntities} selectedOrderId={highlightedOrderId} selectedPersonId={highlightedPersonId} relatedOrderIds={relatedOrderIds} onSelectOrder={selectResourceOrder} onSelectPerson={selectOrderPerson} onClose={() => setShowOrders(false)} onAction={handleOrderAction} onOpenDetails={setOrderDetail} onChooseSubstitute={alwaysShowResourceNeeds ? handleOpenCandidatesFromSelection : handleOpenAllSubstitutes} onOpenSubstitute={careCanStaff ? handleOpenSubstituteDetails : undefined} candidateButtonLabel={alwaysShowResourceNeeds ? 'Kandidater' : undefined} careMode={careOrganisation} />}
+          {resourceNeedPrototype && (showResourceNeeds || alwaysShowResourceNeeds) && <ResourceNeedsList needs={scheduleResourceNeeds} orders={scheduleResourceOrders} unreadMessageEntities={unreadMessageEntities} messageEntities={messageEntities} orgOptions={scheduleOrgOptions} carePermissions={careOrganisation ? { assess: careCanAssess, manage: careCanManage, staff: careCanStaff } : undefined} selectedRoleId={careOrganisation ? 'admin' : selectedRoleId} selectedNeedId={highlightedNeedId} selectedOrderId={highlightedOrderId} relatedNeedIds={relatedNeedIds} relatedOrderIds={relatedOrderIds} onSelectNeed={selectResourceNeed} onSelectOrder={selectResourceOrder} onClose={alwaysShowResourceNeeds ? undefined : () => setShowResourceNeeds(false)} onOpenDetails={setResourceNeedDetail} onOpenOrder={setOrderDetail} onOpenSubstitute={careCanStaff ? handleOpenSubstituteDetails : undefined} onAction={handleResourceNeedAction} onOrderAction={handleOrderAction} onDropPass={handleResourceNeedDrop} onOrderAll={handleOrderAllResourceNeeds} onAssignAll={alwaysShowResourceNeeds || !isActivityTimelineScenario ? handleAssignAllResourceNeeds : undefined} onOpenSeries={careOrganisation ? openSeriesFromNeeds : undefined} onComment={openNeedComment} onCreateVacancy={careOrganisation ? openCreateVacancy : undefined} getActivitiesForPerson={(personId, dateStr) => getCellActivities(personId, parseDate(dateStr))} />}
           </div>
 
           </>}
+
+          {careOrganisation && newVacancyUnitId && <NewCareVacancyDialog units={careAccessibleUnits} defaultUnitId={newVacancyUnitId}
+            onSave={createStandaloneCareVacancy} onCancel={() => setNewVacancyUnitId(null)} canManage={careCanManage} canStaff={careCanStaff} />}
+
+          {commentNeedIds.length > 0 && <Popup visible={true} onHiding={() => setCommentNeedIds([])}
+            title={careOrganisation ? commentNeedIds.length === 1 ? 'Kommentera vakans' : `Kommentera ${commentNeedIds.length} vakanser` : commentNeedIds.length === 1 ? 'Kommentera behov' : `Kommentera ${commentNeedIds.length} behov`}
+            width={520} height="auto" showCloseButton={true} dragEnabled={false}
+            wrapperAttr={{ 'data-feedback-dialog-type': 'comment-needs' }}>
+            <div className="schema-dialog-content schema-need-comment-dialog">
+              <p>Kommentaren läggs i händelseloggen för {careOrganisation ? commentNeedIds.length === 1 ? 'den valda vakansen' : `alla ${commentNeedIds.length} markerade vakanser` : commentNeedIds.length === 1 ? 'det valda behovet' : `alla ${commentNeedIds.length} markerade behov`}.</p>
+              <ul>{resourceNeeds.filter(need => commentNeedIds.includes(need.id)).slice(0, 5).map(need =>
+                <li key={need.id}>{need.dateStr} · {need.shift.start}–{need.shift.end} · {need.personName}</li>)}</ul>
+              {commentNeedIds.length > 5 && <small>och {commentNeedIds.length - 5} till</small>}
+              <label>Kommentar
+                <textarea value={commentText} onChange={event => setCommentText(event.currentTarget.value)} rows={4} autoFocus placeholder="Skriv en kommentar…" />
+              </label>
+              <div className="schema-dialog-actions">
+                <button type="button" className="btn-primary" disabled={!commentText.trim()} onClick={submitNeedComment}>Spara kommentar</button>
+                <button type="button" className="btn-secondary" onClick={() => setCommentNeedIds([])}>Avbryt</button>
+              </div>
+            </div>
+          </Popup>}
+
+          {careOrganisation && seriesTargets && <Popup visible={true} onHiding={() => setSeriesTargets(null)}
+            title={`Hantera passserie · ${seriesTargets.length} pass`} width={650} height="auto" showCloseButton={true} dragEnabled={false}
+            wrapperAttr={{ 'data-feedback-dialog-type': 'pass-series' }}>
+            <div className="schema-dialog-content schema-pass-series-dialog">
+              <p><strong>{CARE_UNIT_BY_ID.get(seriesTargets[0].unitId)?.name}</strong> · {seriesTargets[0].role}</p>
+              <div className="schema-pass-series-items">
+                {seriesTargets.map(target => <div key={`${target.personId}|${target.dateStr}`}>
+                  <time>{target.dateStr}</time><span>{target.shift.start}–{target.shift.end}</span>
+                  <small>{target.personName}</small>
+                </div>)}
+              </div>
+              {seriesTargets.some(target => target.unitId !== seriesTargets[0].unitId || target.role !== seriesTargets[0].role)
+                ? <p className="schema-pass-series-message">Välj pass på samma arbetsplats och med samma roll för att använda en vikarie.</p>
+                : <>
+                  {careCanStaff && <label className="schema-open-request-role">Vikarie som kan ta hela serien
+                    <select value={seriesCandidateId} onChange={event => setSeriesCandidateId(event.currentTarget.value)}>
+                      <option value="">Välj vikarie</option>
+                      {seriesCandidates.map(candidate => <option key={candidate.id} value={candidate.id}>
+                        {candidate.name} · {candidate.category} · {candidate.costLevel}
+                      </option>)}
+                    </select>
+                  </label>}
+                  {careCanStaff && seriesCandidates.length === 0 && <p className="schema-pass-series-message">Ingen vikarie är tillgänglig för samtliga pass med tillräcklig dygnsvila. Serien är fortfarande öppen.</p>}
+                  <div className="schema-dialog-actions">
+                    {careCanStaff && <button type="button" className="btn-primary" disabled={!seriesCandidateId} onClick={() => commitPassSeries('assign')}>
+                      Tillsätt alla {seriesTargets.length} pass
+                    </button>}
+                    {(careCanAssess || careCanManage) && <button type="button" className="btn-secondary" onClick={() => commitPassSeries('request')}>Skicka serien till central bemanning</button>}
+                    <button type="button" className="btn-secondary" onClick={() => setSeriesTargets(null)}>Avbryt</button>
+                  </div>
+                </>}
+            </div>
+          </Popup>}
 
           {/* Context menu — the first action changes with the selected pass. */}
           <ContextMenu
@@ -7732,7 +8947,7 @@ export const Schema = ({
           onCancel={() => setOpenRequestState(null)}
           roleOptions={alwaysShowResourceNeeds ? [...new Set<string>(panelCandidates.map(candidate => candidate.role))].map(role => ({ id: role, label: role })) : undefined}
           unitOptions={alwaysShowResourceNeeds
-            ? HOSPITAL_ORGANISATION.departments.map(department => ({ id: department.id, label: department.label }))
+            ? careOrganisation ? careAccessibleUnits.map(unit => ({ id: unit.id, label: unit.name })) : HOSPITAL_ORGANISATION.departments.map(department => ({ id: department.id, label: department.label }))
             : undefined}
         />
 
@@ -7740,31 +8955,41 @@ export const Schema = ({
           state={resourceOrderDialogState}
           onConfirm={handleConfirmResourceOrder}
           onCancel={handleCancelResourceOrder}
+          careMode={careOrganisation}
         />
 
         <CaseActivityModal
           isOpen={Boolean(orderDetail)}
           feedbackType="order-detail"
-          onClose={() => setOrderDetail(null)}
+          onClose={() => { setOrderDetail(null); setOrderDetailsDirty(false); }}
           contextKey={orderDetail?.id}
           icon="fa-cart-shopping"
           kicker={orderDetail ? (orderDetail.resourceType === 'vikarie' ? 'Vikariebeställning' : 'Extrapassbeställning') : 'Beställning'}
-          title={orderDetail?.personName ?? 'Beställning'}
+          title={orderDetail ? careOrganisation && activeView === 'orders' ? careWorkplace(orderDetail.personId, orderDetail.unitId) : orderDetail.personName : 'Beställning'}
           description={orderDetail ? `${orderDetail.role} · ${fmtDay(parseDate(orderDetail.dateStr))} · ${orderDetail.shift.start}–${orderDetail.shift.end}` : ''}
-          status={orderDetail ? { label: orderDetail.status, tone: orderDetail.status === 'Tillsatt' ? 'positive' : orderDetail.status === 'Avbruten' ? 'negative' : 'warning' } : undefined}
+          status={orderDetail ? orderDetail.assignmentNeedsReview
+            ? { label: 'Tillsättning behöver bekräftas', tone: 'warning' }
+            : { label: orderDetail.status, tone: orderDetail.status === 'Tillsatt' ? 'positive' : orderDetail.status === 'Avbruten' ? 'negative' : 'warning' } : undefined}
           activities={orderDetail ? orderActivities[orderDetail.id] ?? [] : []}
           includeDefaultActivities={false}
-          details={orderDetail ? <OrderDetailCard order={orderDetail} onSaveTime={handleUpdateOrderTime} onOpenSubstitute={handleOpenSubstituteDetails} /> : null}
-          actions={orderDetail && <div className="case-activity-action-buttons">
-            {getKanbanOrderActions(orderDetail).map(action => <button key={`${action.id}${action.substituteId ?? ''}`} type="button" className={action.id === 'choose-substitute' ? 'btn-primary' : 'btn-secondary'} onClick={() => {
+          details={orderDetail ? <OrderDetailCard order={orderDetail} candidates={panelCandidates} onSaveTime={handleUpdateOrderTime} onOpenSubstitute={careCanStaff ? handleOpenSubstituteDetails : undefined}
+            careMode={careOrganisation} linkedNeed={resourceNeeds.find(need => `resource-order-${need.id}` === orderDetail.id)} units={careAccessibleUnits}
+            canEdit={careOrganisation && (careCanAssess || careCanManage || careCanStaff) && careAccessibleUnitIds.has(careItemUnitId(orderDetail) ?? '')}
+            onSaveDetails={value => { handleSaveCareStaffingDetails(orderDetail.id, true, value); setOrderDetailsDirty(false); }}
+            onDirtyChange={setOrderDetailsDirty}
+            onOpenAbsentPerson={personId => { setOrderDetail(null); setOrderDetailsDirty(false); setPersonDetailId(personId); }}
+            onConfirmAssignment={careCanStaff ? () => handleConfirmCareAssignment(orderDetail.id, true) : undefined}
+            fallbackActivities={careOrganisation ? getCellActivities(orderDetail.personId, parseDate(orderDetail.dateStr)) : []} /> : null}
+          actions={orderDetail && careCanStaff && <div className="case-activity-action-buttons">
+            {getKanbanOrderActions(orderDetail).map(action => <button key={`${action.id}${action.substituteId ?? ''}`} type="button" className={action.id === 'choose-substitute' ? 'btn-primary' : 'btn-secondary'} disabled={careOrganisation && orderDetailsDirty} onClick={() => {
               if (action.id === 'register-responses') handleRegisterOrderResponses(orderDetail.id);
               else if (action.id === 'choose-substitute') handleOpenOrderSubstitutePanel(orderDetail);
               else if (action.id === 'take-back') handleTakeBackOrder(orderDetail.id);
               else handleOrderAction(orderDetail.id, action);
             }}><i className={`fa-solid fa-${action.icon}`} /> {action.text}</button>)}
-            {orderDetail.status !== 'Besvarad' && orderDetail.status !== 'Tillsatt' && orderDetail.status !== 'Avbruten' && <button type="button" className="btn-primary" onClick={() => handleOpenOrderSubstitutePanel(orderDetail)}><i className="fa-solid fa-user-plus" /> Välj vikarie</button>}
+            {orderDetail.status !== 'Besvarad' && orderDetail.status !== 'Tillsatt' && orderDetail.status !== 'Avbruten' && <button type="button" className="btn-primary" disabled={careOrganisation && orderDetailsDirty} onClick={() => handleOpenOrderSubstitutePanel(orderDetail)}><i className="fa-solid fa-user-plus" /> Välj vikarie</button>}
           </div>}
-          onSelectCandidates={orderDetail ? handleSelectOrderCandidates : undefined}
+          onSelectCandidates={orderDetail && careCanStaff ? handleSelectOrderCandidates : undefined}
           onPostMessage={orderDetail ? activity => addOrderActivity(orderDetail.id, activity) : undefined}
         />
 
@@ -7790,6 +9015,12 @@ export const Schema = ({
               assignmentFailure={passDetailAssignmentFailure}
               onOpenSubstitute={substituteId => handleOpenSubstituteDetails(substituteId, detailState.dateStr)}
               organisation={selectedOrganisation}
+              careStaffing={careOrganisation ? {
+                unitId: employees.find(employee => employee.id === detailState.empId)?.unitId ?? CARE_STAFF_POSITION.get(detailState.empId)?.unitId ?? '',
+                role: detailState.empRole, dateStr: detailState.dateStr, shift: detailState.shift,
+                activities: (passDetailSchedule?.activities ?? getCellActivities(detailState.empId, parseDate(detailState.dateStr)))
+                  .map(({ kind, label, start, end }) => ({ kind, label, start, end })),
+              } : undefined}
             />
           ) : null}
           actions={detailState && detailState.color !== 'past' && <div className="case-activity-action-buttons">
@@ -7825,20 +9056,28 @@ export const Schema = ({
         <CaseActivityModal
           isOpen={Boolean(resourceNeedDetail)}
           feedbackType="resource-need-detail"
-          onClose={() => setResourceNeedDetail(null)}
+          onClose={() => { setResourceNeedDetail(null); setResourceNeedDetailsDirty(false); }}
           contextKey={resourceNeedDetail?.id}
           icon="fa-user-clock"
-          kicker="Resursbehov"
-          title={resourceNeedDetail?.personName ?? 'Resursbehov'}
+          kicker={careOrganisation ? 'Vakans' : 'Resursbehov'}
+          title={resourceNeedDetail ? careOrganisation && activeView === 'orders' ? careWorkplace(resourceNeedDetail.personId, resourceNeedDetail.unitId) : resourceNeedDetail.personName : careOrganisation ? 'Vakans' : 'Resursbehov'}
           description={resourceNeedDetail ? `${resourceNeedDetail.role} · ${fmtDay(parseDate(resourceNeedDetail.dateStr))} · ${resourceNeedDetail.shift.start}–${resourceNeedDetail.shift.end}` : ''}
-          status={resourceNeedDetail ? { label: resourceNeedDetail.workflowStatus ?? resourceNeedDetail.status, tone: resourceNeedDetail.workflowStatus === 'Tillsatt' || resourceNeedDetail.status === 'Tillsatt' ? 'positive' : resourceNeedDetail.status === 'Öppet' ? 'warning' : 'neutral' } : undefined}
+          status={resourceNeedDetail ? resourceNeedDetail.assignmentNeedsReview
+            ? { label: 'Tillsättning behöver bekräftas', tone: 'warning' }
+            : { label: resourceNeedDetail.workflowStatus ?? resourceNeedDetail.status, tone: resourceNeedDetail.workflowStatus === 'Tillsatt' || resourceNeedDetail.status === 'Tillsatt' ? 'positive' : resourceNeedDetail.status === 'Öppet' ? 'warning' : 'neutral' } : undefined}
           activities={resourceNeedDetailActivities}
           includeDefaultActivities={false}
-          details={resourceNeedDetail ? <ResourceNeedDetailCard need={resourceNeedDetail} order={resourceOrders.find(order => order.id === `resource-order-${resourceNeedDetail.id}`)} onOpenSubstitute={handleOpenSubstituteDetails} /> : null}
+          details={resourceNeedDetail ? <ResourceNeedDetailCard need={resourceNeedDetail} order={resourceOrders.find(order => order.id === `resource-order-${resourceNeedDetail.id}`)} onOpenSubstitute={careCanStaff ? handleOpenSubstituteDetails : undefined} careMode={careOrganisation}
+            units={careAccessibleUnits} canEdit={careOrganisation && (careCanAssess || careCanManage || careCanStaff) && careAccessibleUnitIds.has(careItemUnitId(resourceNeedDetail) ?? '')}
+            onSaveDetails={value => { handleSaveCareStaffingDetails(resourceNeedDetail.id, false, value); setResourceNeedDetailsDirty(false); }}
+            onDirtyChange={setResourceNeedDetailsDirty}
+            onOpenAbsentPerson={personId => { setResourceNeedDetail(null); setResourceNeedDetailsDirty(false); setPersonDetailId(personId); }}
+            onConfirmAssignment={careCanStaff ? () => handleConfirmCareAssignment(resourceNeedDetail.id, false) : undefined}
+            fallbackActivities={careOrganisation ? getCellActivities(resourceNeedDetail.personId, parseDate(resourceNeedDetail.dateStr)) : []} /> : null}
           actions={resourceNeedDetail && <div className="case-activity-action-buttons">
-            {resourceNeedPrototype && resourceNeedDetail.status !== 'Tillsatt' && resourceNeedDetail.handledBy !== 'Maja Andersson' && <button type="button" className="btn-secondary" onClick={() => handleTakeBackNeed(resourceNeedDetail.id)}><i className="fa-solid fa-arrow-rotate-left" /> Ta tillbaka kontrollen</button>}
-            {getResourceNeedActions(resourceNeedDetail).filter(action => action.id !== 'open').map(action => (
-              <button key={action.id} type="button" className={action.id === 'assign' ? 'btn-primary' : 'btn-secondary'} onClick={() => handleResourceNeedAction(resourceNeedDetail.id, action)}>
+            {resourceNeedPrototype && careCanManage && resourceNeedDetail.status !== 'Tillsatt' && resourceNeedDetail.handledBy !== 'Maja Andersson' && <button type="button" className="btn-secondary" disabled={careOrganisation && resourceNeedDetailsDirty} onClick={() => handleTakeBackNeed(resourceNeedDetail.id)}><i className="fa-solid fa-arrow-rotate-left" /> Ta tillbaka kontrollen</button>}
+            {filterCareNeedActions(getResourceNeedActions(resourceNeedDetail), careOrganisation ? { assess: careCanAssess, manage: careCanManage, staff: careCanStaff } : undefined).filter(action => action.id !== 'open').map(action => (
+              <button key={action.id} type="button" className={action.id === 'assign' ? 'btn-primary' : 'btn-secondary'} disabled={careOrganisation && resourceNeedDetailsDirty} onClick={() => handleResourceNeedAction(resourceNeedDetail.id, action)}>
                 <i className={`fa-solid fa-${action.icon}`} /> {action.text}
               </button>
             ))}

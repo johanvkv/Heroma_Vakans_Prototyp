@@ -22,11 +22,15 @@ export const dialogNames: Record<string, string> = {
 export function feedbackContext(comment: FeedbackComment) {
   if (comment.viewKey.startsWith('dialog:')) {
     const type = comment.viewKey.slice(7);
-    return { group: `dialog:${type}`, title: dialogNames[type] ?? 'Dialog', detail: 'Gäller alla dialoger av denna typ' };
+    const title = comment.path.startsWith('/vikariehantering/') && type === 'resource-need-detail'
+      ? 'Vakansdetaljer' : dialogNames[type] ?? 'Dialog';
+    return { group: `dialog:${type}`, title, detail: 'Gäller alla dialoger av denna typ' };
   }
   const match = comment.viewKey.match(/^(schema|orders|resource-needs):([^:]+):(\d{4}-\d{2}-\d{2})$/);
   if (match) {
-    const view = { schema: 'Schema', orders: 'Bemanning', 'resource-needs': 'Resursbehov' }[match[1]];
+    const view = comment.path.startsWith('/vikariehantering/')
+      ? { schema: 'Schema', orders: 'Beställningar', 'resource-needs': 'Vakanser' }[match[1]]
+      : { schema: 'Schema', orders: 'Bemanning', 'resource-needs': 'Resursbehov' }[match[1]];
     return { group: `${match[1]}:${match[2]}:${match[3]}`, title: view ?? 'Vy', detail: `${match[2]} · från ${match[3]}` };
   }
   if (comment.anchor.includes('candidate-panel')) return { group: 'candidate-panel', title: 'Kandidatpanelen', detail: 'Kandidater' };

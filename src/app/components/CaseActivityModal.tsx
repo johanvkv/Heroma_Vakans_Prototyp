@@ -60,6 +60,7 @@ interface CaseActivityModalProps {
   includeDefaultActivities?: boolean;
   onSelectCandidates?: (candidateIds: string[]) => void;
   onPostMessage?: (activity: Omit<CaseActivity, 'id'>) => void;
+  composerRef?: React.Ref<HTMLTextAreaElement>;
 }
 
 export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
@@ -78,6 +79,7 @@ export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
   includeDefaultActivities = true,
   onSelectCandidates,
   onPostMessage,
+  composerRef,
 }) => {
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [message, setMessage] = useState('');
@@ -190,7 +192,9 @@ export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
                                 {activity.question.options.map(option => (
                                   <button key={option} type="button" onClick={() => {
                                     setQuestionAnswer(option);
-                                    setPostedActivities(current => [...current, { id: Date.now(), type: 'message', author: 'Du', initials: 'JV', time: 'Just nu', text: option, isCurrentUser: true }]);
+                                    const reply: Omit<CaseActivity, 'id'> = { type: 'message', author: 'Du', initials: 'JV', time: 'Just nu', text: option, isCurrentUser: true };
+                                    if (onPostMessage) onPostMessage(reply);
+                                    else setPostedActivities(current => [...current, { ...reply, id: Date.now() }]);
                                   }}>{option}</button>
                                 ))}
                               </div>}
@@ -236,7 +240,7 @@ export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
                 </select>
                 <button type="button" onClick={() => setIsPersonal(false)}>Ta bort</button>
               </div>}
-              <textarea value={message} onChange={event => setMessage(event.target.value)} placeholder="Skriv ett meddelande…" rows={2} />
+              <textarea ref={composerRef} value={message} onChange={event => setMessage(event.target.value)} placeholder="Skriv ett meddelande…" rows={2} />
               <div className="case-activity-composer-actions">
                 <label className={`case-activity-personal-toggle ${isPersonal ? 'checked' : ''}`}>
                   <input type="checkbox" checked={isPersonal} onChange={event => setIsPersonal(event.target.checked)} />
