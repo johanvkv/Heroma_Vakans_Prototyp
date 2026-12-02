@@ -44,6 +44,10 @@ interface ScheduleActivity {
   end: string;
 }
 
+type ScheduleSelectionAnchor =
+  | { kind: 'cell'; personId: string; dateStr: string }
+  | { kind: 'person'; personId: string };
+
 interface PreschoolDayPattern {
   shift: Shift;
   activities: Array<{ kind: ActivityKind; start: string; end: string }>;
@@ -4343,8 +4347,11 @@ export const Schema = ({
   const [resourceNeeds, setResourceNeeds] = useState<ResourceNeed[]>(() => careOrganisation ? createCareAbsenceNeeds() : []);
   const [seriesTargets, setSeriesTargets] = useState<PassSeriesTarget[] | null>(null);
   const [seriesCandidateId, setSeriesCandidateId] = useState('');
-  const [selectedSeriesPassKeys, setSelectedSeriesPassKeys] = useState<string[]>([]);
-  const seriesAnchorRef = useRef<{ personId: string; dateStr: string } | null>(null);
+  const [selectedScheduleCellKeys, setSelectedScheduleCellKeys] = useState<string[]>([]);
+  const [selectedSchedulePersonIds, setSelectedSchedulePersonIds] = useState<string[]>([]);
+  const selectedScheduleCellKeySet = useMemo(() => new Set(selectedScheduleCellKeys), [selectedScheduleCellKeys]);
+  const selectedSchedulePersonIdSet = useMemo(() => new Set(selectedSchedulePersonIds), [selectedSchedulePersonIds]);
+  const scheduleSelectionAnchorRef = useRef<ScheduleSelectionAnchor | null>(null);
   const [highlightedScheduleObject, setHighlightedScheduleObject] = useState<{ personId: string; dateStr: string; activityId?: string } | null>(null);
   const [highlightedNeedId, setHighlightedNeedId] = useState<string | null>(null);
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
@@ -4609,6 +4616,9 @@ export const Schema = ({
   const [personDetailDate, setPersonDetailDate] = useState('');
   useEffect(() => {
     if (!careOrganisation) return;
+    setSelectedScheduleCellKeys([]);
+    setSelectedSchedulePersonIds([]);
+    scheduleSelectionAnchorRef.current = null;
     setDetailState(null);
     setPersonDetailId(null);
     setResourceNeedDetail(null);
@@ -4640,13 +4650,17 @@ export const Schema = ({
   const [subTableLayout, setSubTableLayout] = useState({ width: 0, inset: 0 });
   const [presenceBounds, setPresenceBounds] = useState({ left: 0, width: 0 });
   const isPrimaryScheduleSelection = !highlightedNeedId && !highlightedOrderId && !highlightedPersonId && !highlightedCandidateId && !highlightedCandidateBooking;
-  const selectScheduleObject = (personId: string, dateStr: string, target: EventTarget | null) => {
-    const activityId = target instanceof HTMLElement ? target.closest<HTMLElement>('[data-activity-id]')?.dataset.activityId : undefined;
+  const clearScheduleFocus = () => {
     setHighlightedNeedId(null);
     setHighlightedOrderId(null);
     setHighlightedPersonId(null);
     setHighlightedCandidateId(null);
     setHighlightedCandidateBooking(null);
+    setHighlightedScheduleObject(null);
+  };
+  const selectScheduleObject = (personId: string, dateStr: string, target: EventTarget | null) => {
+    const activityId = target instanceof HTMLElement ? target.closest<HTMLElement>('[data-activity-id]')?.dataset.activityId : undefined;
+    clearScheduleFocus();
     setHighlightedScheduleObject({ personId, dateStr, activityId });
   };
   const focusPassForCandidates = useCallback((personId: string, dateStr: string) => {
@@ -4683,12 +4697,8 @@ export const Schema = ({
     setHighlightedScheduleObject({ personId: order.personId, dateStr: order.dateStr });
   };
   const selectSchedulePerson = (personId: string) => {
-    setHighlightedNeedId(null);
-    setHighlightedOrderId(null);
+    clearScheduleFocus();
     setHighlightedPersonId(personId);
-    setHighlightedCandidateId(null);
-    setHighlightedCandidateBooking(null);
-    setHighlightedScheduleObject(null);
   };
   const selectCandidate = (candidateId: string) => {
     setHighlightedScheduleObject(null);
@@ -4961,7 +4971,7 @@ export const Schema = ({
     if (!careOrganisation || dateStr < TODAY_STR) return null;
     const person = employees.find(item => item.id === personId);
     const unitId = CARE_STAFF_POSITION.get(personId)?.unitId;
-    const shift = getScheduleShift(personId, parseDate(dateStr), 'alla');
+    const shift = getScheduleShift(personId, parseDate(dateStr), selectedPass);
     const key = `${personId}|${dateStr}`;
     const need = resourceNeeds.find(item => item.personId === personId && item.dateStr === dateStr && item.status !== 'Borttaget');
     if (!person || !unitId || !shift || !careAccessibleUnitIds.has(unitId)
@@ -4972,32 +4982,93 @@ export const Schema = ({
       needId: need?.id, source: need?.source ?? (RUNTIME_ABSENCE_SHIFTS[key] ? 'frånvaro' : careOrganisation ? 'pass' : 'vakans'),
       reason: need?.reason ?? RUNTIME_ABSENCE_REASONS[key] };
   };
-  const handleScheduleSeriesClick = (event: React.MouseEvent, personId: string, dateStr: string) => {
-    const target = scheduleSeriesTarget(personId, dateStr);
-    if (!target) { if (!event.ctrlKey && !event.shiftKey) setSelectedSeriesPassKeys([]); return false; }
+  const handleScheduleCellClick = (event: React.MouseEvent, personId: string, dateStr: string) => {
+    if (!careOrganisation) { selectScheduleObject(personId, dateStr, event.target); return; }
     const key = `${personId}|${dateStr}`;
-    if (event.shiftKey && seriesAnchorRef.current?.personId === personId) {
-      const anchor = seriesAnchorRef.current.dateStr;
-      const start = anchor < dateStr ? anchor : dateStr;
-      const end = anchor > dateStr ? anchor : dateStr;
-      const range = columns.filter(column => toDateStr(column.date) >= start && toDateStr(column.date) <= end)
-        .flatMap(column => scheduleSeriesTarget(personId, toDateStr(column.date)) ? [`${personId}|${toDateStr(column.date)}`] : []);
-      setSelectedSeriesPassKeys(current => event.ctrlKey ? Array.from(new Set([...current, ...range])) : range);
-      return true;
+    const additive = event.ctrlKey || event.metaKey;
+    const anchor = scheduleSelectionAnchorRef.current;
+    if (event.shiftKey && anchor?.kind === 'cell') {
+      const visiblePersonIds = scheduleRows.flatMap(row => row.type === 'employee' ? [row.employee.id] : []);
+      const visibleDates = columns.map(column => toDateStr(column.date));
+      const firstRow = visiblePersonIds.indexOf(anchor.personId);
+      const lastRow = visiblePersonIds.indexOf(personId);
+      const firstColumn = visibleDates.indexOf(anchor.dateStr);
+      const lastColumn = visibleDates.indexOf(dateStr);
+      if (firstRow >= 0 && lastRow >= 0 && firstColumn >= 0 && lastColumn >= 0) {
+        const range = visiblePersonIds.slice(Math.min(firstRow, lastRow), Math.max(firstRow, lastRow) + 1)
+          .flatMap(id => visibleDates.slice(Math.min(firstColumn, lastColumn), Math.max(firstColumn, lastColumn) + 1)
+            .map(date => `${id}|${date}`));
+        setSelectedScheduleCellKeys(current => additive ? Array.from(new Set([...current, ...range])) : range);
+        if (!additive) setSelectedSchedulePersonIds([]);
+        clearScheduleFocus();
+        event.preventDefault();
+        return;
+      }
     }
-    seriesAnchorRef.current = { personId, dateStr };
-    if (event.ctrlKey || event.metaKey) {
-      setSelectedSeriesPassKeys(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key]);
-      return true;
+    scheduleSelectionAnchorRef.current = { kind: 'cell', personId, dateStr };
+    if (additive) {
+      setSelectedScheduleCellKeys(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key]);
+      clearScheduleFocus();
+    } else {
+      setSelectedScheduleCellKeys([key]);
+      setSelectedSchedulePersonIds([]);
+      selectScheduleObject(personId, dateStr, event.target);
     }
-    setSelectedSeriesPassKeys([]);
-    return false;
   };
-  const openSelectedScheduleSeries = () => openPassSeries(selectedSeriesPassKeys.flatMap(key => {
-    const divider = key.lastIndexOf('|');
-    const target = scheduleSeriesTarget(key.slice(0, divider), key.slice(divider + 1));
-    return target ? [target] : [];
-  }));
+  const handleSchedulePersonClick = (event: React.MouseEvent, personId: string) => {
+    if (!careOrganisation) { selectSchedulePerson(personId); return; }
+    const additive = event.ctrlKey || event.metaKey;
+    const anchor = scheduleSelectionAnchorRef.current;
+    if (event.shiftKey && anchor?.kind === 'person') {
+      const visiblePersonIds = scheduleRows.flatMap(row => row.type === 'employee' ? [row.employee.id] : []);
+      const first = visiblePersonIds.indexOf(anchor.personId);
+      const last = visiblePersonIds.indexOf(personId);
+      if (first >= 0 && last >= 0) {
+        const range = visiblePersonIds.slice(Math.min(first, last), Math.max(first, last) + 1);
+        setSelectedSchedulePersonIds(current => additive ? Array.from(new Set([...current, ...range])) : range);
+        if (!additive) setSelectedScheduleCellKeys([]);
+        clearScheduleFocus();
+        event.preventDefault();
+        return;
+      }
+    }
+    scheduleSelectionAnchorRef.current = { kind: 'person', personId };
+    if (additive) {
+      setSelectedSchedulePersonIds(current => current.includes(personId) ? current.filter(id => id !== personId) : [...current, personId]);
+      clearScheduleFocus();
+    } else {
+      setSelectedSchedulePersonIds([personId]);
+      setSelectedScheduleCellKeys([]);
+      selectSchedulePerson(personId);
+    }
+  };
+  const clearScheduleSelection = () => {
+    setSelectedScheduleCellKeys([]);
+    setSelectedSchedulePersonIds([]);
+    scheduleSelectionAnchorRef.current = null;
+    clearScheduleFocus();
+  };
+  const selectedScheduleSeriesTargets: PassSeriesTarget[] = [];
+  let scheduleSeriesSelectionIssue = selectedSchedulePersonIds.length > 0 ? 'Markeringen innehåller medarbetare.'
+    : getViewType(period) !== 'day-columns' ? 'Välj dag- eller veckovy för att hantera passserier.' : '';
+  if (!scheduleSeriesSelectionIssue) {
+    for (const key of selectedScheduleCellKeys) {
+      const divider = key.lastIndexOf('|');
+      const target = scheduleSeriesTarget(key.slice(0, divider), key.slice(divider + 1));
+      if (!target) { scheduleSeriesSelectionIssue = 'Markeringen innehåller celler utan öppna vakanta pass.'; break; }
+      if (selectedScheduleSeriesTargets.length > 0 && (target.unitId !== selectedScheduleSeriesTargets[0].unitId || target.role !== selectedScheduleSeriesTargets[0].role)) {
+        scheduleSeriesSelectionIssue = 'Välj vakanta pass på samma enhet och med samma roll.';
+        break;
+      }
+      selectedScheduleSeriesTargets.push(target);
+    }
+  }
+  const canHandleSelectedScheduleSeries = selectedScheduleCellKeys.length > 0 && !scheduleSeriesSelectionIssue
+    && (careCanStaff || careCanAssess || careCanManage);
+  const selectedScheduleItemCount = selectedScheduleCellKeys.length + selectedSchedulePersonIds.length;
+  const openSelectedScheduleSeries = () => {
+    if (canHandleSelectedScheduleSeries) openPassSeries(selectedScheduleSeriesTargets);
+  };
   const getCellActivities = useCallback((personId: string, date: Date) => {
     if (alwaysShowResourceNeeds) {
       const shift = getScheduleShift(personId, date, 'alla');
@@ -6204,6 +6275,33 @@ export const Schema = ({
   };
   const rootGroup = organisationGroups.find(group => group.id === rootId);
   if (!careOrganisation && !alwaysShowResourceNeeds && rootGroup) appendGroup(rootGroup);
+  const visibleSchedulePersonIdsKey = scheduleRows.flatMap(row => row.type === 'employee' ? [row.employee.id] : []).join('|');
+  const visibleScheduleDatesKey = columns.map(column => toDateStr(column.date)).join('|');
+  useEffect(() => {
+    if (!careOrganisation || activeView !== 'schema') {
+      setSelectedScheduleCellKeys(current => current.length ? [] : current);
+      setSelectedSchedulePersonIds(current => current.length ? [] : current);
+      scheduleSelectionAnchorRef.current = null;
+      return;
+    }
+    const visiblePeople = new Set(visibleSchedulePersonIdsKey.split('|').filter(Boolean));
+    const visibleDates = new Set(visibleScheduleDatesKey.split('|').filter(Boolean));
+    setSelectedScheduleCellKeys(current => {
+      const visible = current.filter(key => {
+        const divider = key.lastIndexOf('|');
+        return visiblePeople.has(key.slice(0, divider)) && visibleDates.has(key.slice(divider + 1));
+      });
+      return visible.length === current.length ? current : visible;
+    });
+    setSelectedSchedulePersonIds(current => {
+      const visible = current.filter(id => visiblePeople.has(id));
+      return visible.length === current.length ? current : visible;
+    });
+    const anchor = scheduleSelectionAnchorRef.current;
+    if (anchor && (!visiblePeople.has(anchor.personId) || (anchor.kind === 'cell' && !visibleDates.has(anchor.dateStr)))) {
+      scheduleSelectionAnchorRef.current = null;
+    }
+  }, [activeView, careOrganisation, visibleScheduleDatesKey, visibleSchedulePersonIdsKey]);
   // ── Handlers: navigation / filters ──
   const navigate = (dir: 1|-1) => setViewStart(prev => {
     let next = navStep(period, dir, prev);
@@ -7399,7 +7497,9 @@ export const Schema = ({
         detail: candidate?.name ?? 'Central bemanning' });
     });
     setSeriesTargets(null);
-    setSelectedSeriesPassKeys([]);
+    setSelectedScheduleCellKeys([]);
+    setSelectedSchedulePersonIds([]);
+    scheduleSelectionAnchorRef.current = null;
   }, [addPassActivity, addResourceNeedActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, fills, findSeriesCandidates, resourceNeeds, selectedCarePersona.name, seriesCandidateId, seriesTargets]);
 
   const handleAssignAllResourceNeeds = useCallback((needIds: string[]) => {
@@ -8163,10 +8263,16 @@ export const Schema = ({
                 width={155}
                 stylingMode="outlined"
               />
-              {careOrganisation && selectedSeriesPassKeys.length > 0 && <div className="schema-series-selection-actions" role="status">
-                <span>{selectedSeriesPassKeys.length} pass markerade</span>
-                <button type="button" className="btn-primary" onClick={openSelectedScheduleSeries}>Hantera passserie</button>
-                <button type="button" className="btn-secondary" onClick={() => setSelectedSeriesPassKeys([])}>Rensa</button>
+              {careOrganisation && (selectedScheduleCellKeys.length > 0 || selectedSchedulePersonIds.length > 0) && <div className="schema-series-selection-actions" role="status">
+                <span>{[
+                  selectedScheduleCellKeys.length > 0 ? `${selectedScheduleCellKeys.length} ${selectedScheduleCellKeys.length === 1 ? 'cell' : 'celler'}` : '',
+                  selectedSchedulePersonIds.length > 0 ? `${selectedSchedulePersonIds.length} medarbetare` : '',
+                ].filter(Boolean).join(' · ')} {selectedScheduleItemCount === 1 ? 'markerad' : 'markerade'}</span>
+                {selectedScheduleCellKeys.length > 0 && <span title={scheduleSeriesSelectionIssue || (canHandleSelectedScheduleSeries ? 'Hantera de markerade vakanta passen' : 'Din roll kan inte hantera passserier')}>
+                  <button type="button" className="btn-primary" disabled={!canHandleSelectedScheduleSeries}
+                    onClick={openSelectedScheduleSeries}>Hantera passserie</button>
+                </span>}
+                <button type="button" className="btn-secondary" onClick={clearScheduleSelection}>Rensa</button>
               </div>}
             </div>
             {hasActivityTimeline && <div className="schema-activity-legend schema-activity-legend-top" aria-label="Aktivitetstyper och tillgänglighet">
@@ -8180,7 +8286,12 @@ export const Schema = ({
           <div className={`schema-schedule-area${resourceNeedPrototype && (showResourceNeeds || alwaysShowResourceNeeds) ? ' schema-schedule-has-resource-needs' : ''}`}>
           <div className="schema-schedule-main">
           <div ref={mainWrapperRef} className="schema-table-wrapper">
-            <table className="schema-table" style={{ minWidth: scheduleTableMinWidth }}>
+            <table className="schema-table" style={{ minWidth: scheduleTableMinWidth }}
+              onMouseDown={careOrganisation ? event => {
+                if (!(event.shiftKey || event.ctrlKey || event.metaKey) || !(event.target instanceof Element)) return;
+                if (event.target.closest('td.schema-day-cell, td.schema-person-context-cell')
+                  && !event.target.closest('button, a, input, select, textarea')) event.preventDefault();
+              } : undefined}>
               <colgroup>
                 <col style={{ width: EMPLOYEE_COLUMN_WIDTH }} />
                 {columns.map((_, index) => <col key={index} style={{ width: viewColumnWidth }} />)}
@@ -8315,11 +8426,12 @@ export const Schema = ({
                       {/* Employee row */}
                       <tr className="schema-table-row">
                         <td
-                          className={`schema-employee-cell schema-org-employee-cell schema-person-context-cell${alwaysShowResourceNeeds ? ' schema-preschool-employee-cell' : ''}${highlightedPersonId === emp.id ? ' schema-schedule-person-selected' : ''}`}
+                          className={`schema-employee-cell schema-org-employee-cell schema-person-context-cell${alwaysShowResourceNeeds ? ' schema-preschool-employee-cell' : ''}${highlightedPersonId === emp.id ? ' schema-schedule-person-selected' : ''}${selectedSchedulePersonIdSet.has(emp.id) ? ' schema-grid-person-selected' : ''}`}
                           data-feedback-anchor={`schedule-person:${emp.id}`}
                           style={{ paddingLeft: careOrganisation ? 12 : alwaysShowResourceNeeds ? 12 : 106 }}
                           data-person-id={emp.id}
-                          onClick={() => selectSchedulePerson(emp.id)}
+                          onClick={event => handleSchedulePersonClick(event, emp.id)}
+                          aria-selected={selectedSchedulePersonIdSet.has(emp.id)}
                           onContextMenu={() => setPersonContextId(emp.id)}
                           onDoubleClick={() => setPersonDetailId(emp.id)}
                           title="Dubbelklicka för persondetaljer, högerklicka för åtgärder"
@@ -8389,8 +8501,12 @@ export const Schema = ({
                             return (
                               <td
                                 key={ci}
-                                className="schema-day-cell schema-year-col-cell schema-col-nav"
+                                className={`schema-day-cell schema-year-col-cell schema-col-nav${selectedScheduleCellKeySet.has(`${emp.id}|${ds}`) ? ' schema-grid-cell-selected' : ''}`}
                                 data-feedback-anchor={`schedule-cell:${emp.id}:${ds}`}
+                                data-person-id={emp.id}
+                                data-date-str={ds}
+                                onClick={event => handleScheduleCellClick(event, emp.id, ds)}
+                                aria-selected={selectedScheduleCellKeySet.has(`${emp.id}|${ds}`)}
                                 onDoubleClick={() => { setPeriod('manad'); setViewStart(monthStart(col.date)); }}
                                 title="Dubbelklicka för att gå till månadsvyn"
                               >
@@ -8485,7 +8601,7 @@ export const Schema = ({
                                   col.isWeekend ? 'schema-weekend-cell' : '',
                                   ds === TODAY_STR ? 'schema-today-col' : '',
                                   ctxType ? 'schema-ctx-cell' : '',
-                                  selectedSeriesPassKeys.includes(`${emp.id}|${ds}`) ? 'schema-series-pass-selected' : '',
+                                  selectedScheduleCellKeySet.has(`${emp.id}|${ds}`) ? 'schema-grid-cell-selected' : '',
                                   highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : '',
                                 ].filter(Boolean).join(' ')}
                                 data-feedback-anchor={`schedule-cell:${emp.id}:${ds}`}
@@ -8493,7 +8609,8 @@ export const Schema = ({
                                 data-date-str={ds}
                                 data-ctx-type={ctxType}
                                 data-activities={JSON.stringify(allActivities)}
-                                onClick={event => { if (!handleScheduleSeriesClick(event, emp.id, ds)) selectScheduleObject(emp.id, ds, event.target); }}
+                                onClick={event => handleScheduleCellClick(event, emp.id, ds)}
+                                aria-selected={selectedScheduleCellKeySet.has(`${emp.id}|${ds}`)}
                                 onDoubleClick={shift ? () => handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, color) : undefined}
                               >
                                 <MessageIndicator hasMessages={hasPassMessage} unread={hasUnreadPassMessage} className="schema-new-message-indicator-cell" />
@@ -8538,12 +8655,13 @@ export const Schema = ({
                             return (
                               <td
                                 key={ci}
-                                className={['schema-month-col-cell', col.isWeekend ? 'schema-weekend-cell' : '', ds === TODAY_STR ? 'schema-today-col' : '', ctxType ? 'schema-ctx-cell' : '', nightCarryColor ? 'schema-night-carry-cell' : '', selectedSeriesPassKeys.includes(`${emp.id}|${ds}`) ? 'schema-series-pass-selected' : '', highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : ''].filter(Boolean).join(' ')}
+                                className={['schema-month-col-cell', col.isWeekend ? 'schema-weekend-cell' : '', ds === TODAY_STR ? 'schema-today-col' : '', ctxType ? 'schema-ctx-cell' : '', nightCarryColor ? 'schema-night-carry-cell' : '', selectedScheduleCellKeySet.has(`${emp.id}|${ds}`) ? 'schema-grid-cell-selected' : '', highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : ''].filter(Boolean).join(' ')}
                                 data-feedback-anchor={`schedule-cell:${emp.id}:${ds}`}
                                 data-person-id={emp.id}
                                 data-date-str={ds}
                                 data-ctx-type={ctxType}
-                                onClick={event => { if (!handleScheduleSeriesClick(event, emp.id, ds)) selectScheduleObject(emp.id, ds, event.target); }}
+                                onClick={event => handleScheduleCellClick(event, emp.id, ds)}
+                                aria-selected={selectedScheduleCellKeySet.has(`${emp.id}|${ds}`)}
                               >
                                 <MessageIndicator hasMessages={hasPassMessage} unread={hasUnreadPassMessage} className="schema-new-message-indicator-cell" />
                                 {ctxType && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för ${emp.name}, ${ds}`} />}
@@ -8584,13 +8702,14 @@ export const Schema = ({
                               ds === TODAY_STR ? 'schema-today-col' : '',
                               ctxType ? 'schema-ctx-cell' : '',
                               nightCarryColor ? 'schema-night-carry-cell' : '',
-                              selectedSeriesPassKeys.includes(`${emp.id}|${ds}`) ? 'schema-series-pass-selected' : '',
+                              selectedScheduleCellKeySet.has(`${emp.id}|${ds}`) ? 'schema-grid-cell-selected' : '',
                               highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : '',
                             ].filter(Boolean).join(' ')}
                             data-person-id={emp.id}
                             data-date-str={ds}
                             data-ctx-type={ctxType}
-                            onClick={event => { if (!handleScheduleSeriesClick(event, emp.id, ds)) selectScheduleObject(emp.id, ds, event.target); }}
+                            onClick={event => handleScheduleCellClick(event, emp.id, ds)}
+                            aria-selected={selectedScheduleCellKeySet.has(`${emp.id}|${ds}`)}
                             >
                               <MessageIndicator hasMessages={hasPassMessage} unread={hasUnreadPassMessage} className="schema-new-message-indicator-cell" />
                               {ctxType && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för ${emp.name}, ${ds}`} />}
