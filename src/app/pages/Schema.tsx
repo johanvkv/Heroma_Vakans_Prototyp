@@ -48,6 +48,16 @@ type ScheduleSelectionAnchor =
   | { kind: 'cell'; personId: string; dateStr: string }
   | { kind: 'person'; personId: string };
 
+interface ScheduleSelectionTargets {
+  cellKeys: string[];
+  personIds: string[];
+}
+
+interface ScheduleSelectionMenu extends ScheduleSelectionTargets {
+  x: number;
+  y: number;
+}
+
 interface PreschoolDayPattern {
   shift: Shift;
   activities: Array<{ kind: ActivityKind; start: string; end: string }>;
@@ -4349,9 +4359,14 @@ export const Schema = ({
   const [seriesCandidateId, setSeriesCandidateId] = useState('');
   const [selectedScheduleCellKeys, setSelectedScheduleCellKeys] = useState<string[]>([]);
   const [selectedSchedulePersonIds, setSelectedSchedulePersonIds] = useState<string[]>([]);
+  const selectedScheduleItemCount = selectedScheduleCellKeys.length + selectedSchedulePersonIds.length;
   const selectedScheduleCellKeySet = useMemo(() => new Set(selectedScheduleCellKeys), [selectedScheduleCellKeys]);
   const selectedSchedulePersonIdSet = useMemo(() => new Set(selectedSchedulePersonIds), [selectedSchedulePersonIds]);
   const scheduleSelectionAnchorRef = useRef<ScheduleSelectionAnchor | null>(null);
+  const [scheduleSelectionMenu, setScheduleSelectionMenu] = useState<ScheduleSelectionMenu | null>(null);
+  const [scheduleSelectionComment, setScheduleSelectionComment] = useState<ScheduleSelectionTargets | null>(null);
+  const [scheduleSelectionCommentText, setScheduleSelectionCommentText] = useState('');
+  const [scheduleVacancyConfirmation, setScheduleVacancyConfirmation] = useState<string[] | null>(null);
   const [highlightedScheduleObject, setHighlightedScheduleObject] = useState<{ personId: string; dateStr: string; activityId?: string } | null>(null);
   const [highlightedNeedId, setHighlightedNeedId] = useState<string | null>(null);
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
@@ -4619,6 +4634,9 @@ export const Schema = ({
     setSelectedScheduleCellKeys([]);
     setSelectedSchedulePersonIds([]);
     scheduleSelectionAnchorRef.current = null;
+    setScheduleSelectionMenu(null);
+    setScheduleSelectionComment(null);
+    setScheduleVacancyConfirmation(null);
     setDetailState(null);
     setPersonDetailId(null);
     setResourceNeedDetail(null);
@@ -4630,6 +4648,26 @@ export const Schema = ({
     setOpenRequestState(null);
     setResourceOrderDialogState(null);
   }, [careOrganisation, selectedCarePersona.id]);
+  useEffect(() => {
+    if (!scheduleSelectionMenu) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.schema-selection-context-menu')) setScheduleSelectionMenu(null);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setScheduleSelectionMenu(null); };
+    const closeOnResize = () => setScheduleSelectionMenu(null);
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    window.addEventListener('resize', closeOnResize);
+    const focusFrame = window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.schema-selection-context-menu button:not(:disabled)')?.focus({ preventScroll: true });
+    });
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+      window.removeEventListener('resize', closeOnResize);
+      window.cancelAnimationFrame(focusFrame);
+    };
+  }, [scheduleSelectionMenu]);
 
   // ── Context menu ──
   const [absenceVersion, setAbsenceVersion] = useState(0);
@@ -4828,6 +4866,17 @@ export const Schema = ({
   // ── Capture right-click target before DX context menu fires ──
   useEffect(() => {
     const onCtx = (e: MouseEvent) => {
+      if (careOrganisation && selectedScheduleItemCount > 1 && e.target instanceof Element) {
+        const selectedCell = e.target.closest<HTMLElement>('td[data-feedback-anchor^="schedule-cell:"]');
+        const selectedPerson = e.target.closest<HTMLElement>('td.schema-person-context-cell');
+        const selectedCellKey = selectedCell?.dataset.personId && selectedCell.dataset.dateStr
+          ? `${selectedCell.dataset.personId}|${selectedCell.dataset.dateStr}` : '';
+        if ((selectedCellKey && selectedScheduleCellKeySet.has(selectedCellKey))
+          || (selectedPerson?.dataset.personId && selectedSchedulePersonIdSet.has(selectedPerson.dataset.personId))) {
+          ctxRef.current = null;
+          return;
+        }
+      }
       const el = (e.target as HTMLElement).closest('.schema-ctx-cell') as HTMLElement | null;
       if (el) {
         const selectedActivityElement = (e.target as HTMLElement).closest<HTMLElement>('[data-activity-id][data-activity-actionable="true"]');
@@ -4893,7 +4942,8 @@ export const Schema = ({
     };
     document.addEventListener('contextmenu', onCtx, true);
     return () => document.removeEventListener('contextmenu', onCtx, true);
-  }, [activityFills, careCanAssess, careCanManage, careCanStaff, careOrganisation, fills, remainingPasses, resourceNeedPrototype]);
+  }, [activityFills, careCanAssess, careCanManage, careCanStaff, careOrganisation, fills, remainingPasses, resourceNeedPrototype,
+    selectedScheduleCellKeySet, selectedScheduleItemCount, selectedSchedulePersonIdSet]);
 
   // ── Employees ──
   const employees = useMemo<ScheduleEmployee[]>(() =>
@@ -4984,6 +5034,7 @@ export const Schema = ({
   };
   const handleScheduleCellClick = (event: React.MouseEvent, personId: string, dateStr: string) => {
     if (!careOrganisation) { selectScheduleObject(personId, dateStr, event.target); return; }
+    setScheduleSelectionMenu(null);
     const key = `${personId}|${dateStr}`;
     const additive = event.ctrlKey || event.metaKey;
     const anchor = scheduleSelectionAnchorRef.current;
@@ -5017,6 +5068,7 @@ export const Schema = ({
   };
   const handleSchedulePersonClick = (event: React.MouseEvent, personId: string) => {
     if (!careOrganisation) { selectSchedulePerson(personId); return; }
+    setScheduleSelectionMenu(null);
     const additive = event.ctrlKey || event.metaKey;
     const anchor = scheduleSelectionAnchorRef.current;
     if (event.shiftKey && anchor?.kind === 'person') {
@@ -5046,7 +5098,35 @@ export const Schema = ({
     setSelectedScheduleCellKeys([]);
     setSelectedSchedulePersonIds([]);
     scheduleSelectionAnchorRef.current = null;
+    setScheduleSelectionMenu(null);
     clearScheduleFocus();
+  };
+  const handleScheduleContextMenuCapture = (event: React.MouseEvent<HTMLTableElement>) => {
+    if (!careOrganisation || !(event.target instanceof Element)) return;
+    const cell = event.target.closest<HTMLElement>('td[data-feedback-anchor^="schedule-cell:"]');
+    const person = event.target.closest<HTMLElement>('td.schema-person-context-cell');
+    const cellKey = cell?.dataset.personId && cell.dataset.dateStr ? `${cell.dataset.personId}|${cell.dataset.dateStr}` : '';
+    const personId = person?.dataset.personId ?? '';
+    if (!cellKey && !personId) return;
+    const clickedSelected = cellKey ? selectedScheduleCellKeySet.has(cellKey) : selectedSchedulePersonIdSet.has(personId);
+    if (selectedScheduleItemCount > 1 && clickedSelected) {
+      event.preventDefault();
+      event.stopPropagation();
+      setScheduleSelectionMenu({
+        x: Math.max(8, Math.min(event.clientX, window.innerWidth - 290)),
+        y: Math.max(8, Math.min(event.clientY, window.innerHeight - 360)),
+        cellKeys: [...selectedScheduleCellKeys], personIds: [...selectedSchedulePersonIds],
+      });
+      return;
+    }
+    setScheduleSelectionMenu(null);
+    if (!clickedSelected) {
+      setSelectedScheduleCellKeys(cellKey ? [cellKey] : []);
+      setSelectedSchedulePersonIds(personId ? [personId] : []);
+      scheduleSelectionAnchorRef.current = cellKey
+        ? { kind: 'cell', personId: cell!.dataset.personId!, dateStr: cell!.dataset.dateStr! }
+        : { kind: 'person', personId };
+    }
   };
   const selectedScheduleSeriesTargets: PassSeriesTarget[] = [];
   let scheduleSeriesSelectionIssue = selectedSchedulePersonIds.length > 0 ? 'Markeringen innehåller medarbetare.'
@@ -5065,7 +5145,6 @@ export const Schema = ({
   }
   const canHandleSelectedScheduleSeries = selectedScheduleCellKeys.length > 0 && !scheduleSeriesSelectionIssue
     && (careCanStaff || careCanAssess || careCanManage);
-  const selectedScheduleItemCount = selectedScheduleCellKeys.length + selectedSchedulePersonIds.length;
   const openSelectedScheduleSeries = () => {
     if (canHandleSelectedScheduleSeries) openPassSeries(selectedScheduleSeriesTargets);
   };
@@ -7917,6 +7996,98 @@ export const Schema = ({
     }
   }, [columns, getScheduleShift, openSicknessDialog, period, personContextId, viewStart]);
 
+  const selectionMenuCells = (scheduleSelectionMenu?.cellKeys ?? []).map(key => {
+    const divider = key.lastIndexOf('|');
+    const personId = key.slice(0, divider);
+    const dateStr = key.slice(divider + 1);
+    return {
+      key, personId, dateStr,
+      shift: getScheduleShift(personId, parseDate(dateStr), selectedPass),
+      unitId: CARE_STAFF_POSITION.get(personId)?.unitId,
+      need: resourceNeeds.find(need => need.personId === personId && need.dateStr === dateStr && need.status !== 'Borttaget'),
+      order: resourceOrders.find(order => order.personId === personId && order.dateStr === dateStr && order.status !== 'Avbruten'),
+    };
+  });
+  const selectionMenuCount = selectionMenuCells.length + (scheduleSelectionMenu?.personIds.length ?? 0);
+  const selectionMenuPassCells = viewType === 'day-columns' && selectionMenuCells.length > 0
+    && selectionMenuCells.every(cell => Boolean(cell.shift) && careAccessibleUnitIds.has(cell.unitId ?? ''));
+  const selectionMenuCanComment = selectionMenuCount > 1 && (selectionMenuCells.length === 0 || selectionMenuPassCells);
+  const selectionMenuOnlyCells = selectionMenuCells.length > 0 && !scheduleSelectionMenu?.personIds.length;
+  const selectionMenuCanCreateVacancies = selectionMenuOnlyCells && careCanAssess && selectionMenuPassCells
+    && selectionMenuCells.every(cell => cell.dateStr >= TODAY_STR && !cell.need && !cell.order
+      && !fills.some(fill => fill.personId === cell.personId && fill.dateStr === cell.dateStr));
+  const selectionMenuOpenNeeds = selectionMenuCells.flatMap(cell =>
+    cell.need?.status === 'Öppet' && !cell.need.workflowStatus && !cell.order ? [cell.need] : []);
+  const selectionMenuCanOrder = selectionMenuOnlyCells && selectionMenuPassCells && (careCanManage || careCanStaff)
+    && selectionMenuCells.every(cell => cell.dateStr >= TODAY_STR)
+    && selectionMenuOpenNeeds.length === selectionMenuCells.length;
+  const selectionMenuSeriesTargets = selectionMenuOnlyCells && selectionMenuPassCells
+    ? selectionMenuCells.flatMap(cell => scheduleSeriesTarget(cell.personId, cell.dateStr) ?? []) : [];
+  const selectionMenuCanHandleSeries = selectionMenuOnlyCells && (careCanStaff || careCanAssess || careCanManage)
+    && selectionMenuSeriesTargets.length === selectionMenuCells.length
+    && selectionMenuSeriesTargets.every(target => target.unitId === selectionMenuSeriesTargets[0].unitId
+      && target.role === selectionMenuSeriesTargets[0].role);
+  const handleSelectionMenuAction = (action: 'comment' | 'create-vacancies' | 'series' | 'order' | 'clear') => {
+    const menu = scheduleSelectionMenu;
+    if (!menu) return;
+    setScheduleSelectionMenu(null);
+    if (action === 'clear') { clearScheduleSelection(); return; }
+    if (action === 'comment' && selectionMenuCanComment) {
+      setScheduleSelectionComment({ cellKeys: menu.cellKeys, personIds: menu.personIds });
+      setScheduleSelectionCommentText('');
+    } else if (action === 'create-vacancies' && selectionMenuCanCreateVacancies) {
+      setScheduleVacancyConfirmation(menu.cellKeys);
+    } else if (action === 'series' && selectionMenuCanHandleSeries) {
+      openPassSeries(selectionMenuSeriesTargets);
+    } else if (action === 'order' && selectionMenuCanOrder) {
+      handleOrderAllResourceNeeds(selectionMenuOpenNeeds.map(need => need.id));
+    }
+  };
+  const submitScheduleSelectionComment = () => {
+    const targets = scheduleSelectionComment;
+    const text = scheduleSelectionCommentText.trim();
+    if (!targets || !text) return;
+    const activity = {
+      type: 'message' as const, author: selectedCarePersona.name, initials: initialsFromName(selectedCarePersona.name),
+      time: 'Just nu', text, isCurrentUser: true,
+    };
+    targets.cellKeys.forEach(key => {
+      const divider = key.lastIndexOf('|');
+      const personId = key.slice(0, divider);
+      const dateStr = key.slice(divider + 1);
+      if (!getScheduleShift(personId, parseDate(dateStr), selectedPass)) return;
+      const order = resourceOrders.find(item => item.personId === personId && item.dateStr === dateStr && item.status !== 'Avbruten');
+      const need = resourceNeeds.find(item => item.personId === personId && item.dateStr === dateStr && item.status !== 'Borttaget');
+      if (order) addOrderActivity(order.id, activity);
+      else if (need) addResourceNeedActivity(need.id, activity);
+      else addPassActivity(key, activity);
+    });
+    targets.personIds.forEach(personId => addPersonActivity(personId, activity));
+    setScheduleSelectionComment(null);
+    setScheduleSelectionCommentText('');
+  };
+  const createSelectedScheduleVacancies = () => {
+    const keys = scheduleVacancyConfirmation;
+    if (!keys || !careCanAssess) return;
+    const targets = keys.map(key => {
+      const divider = key.lastIndexOf('|');
+      const personId = key.slice(0, divider);
+      const dateStr = key.slice(divider + 1);
+      return { key, personId, dateStr, shift: getScheduleShift(personId, parseDate(dateStr), selectedPass) };
+    });
+    if (targets.some(target => !target.shift || target.dateStr < TODAY_STR
+      || !careAccessibleUnitIds.has(CARE_STAFF_POSITION.get(target.personId)?.unitId ?? '')
+      || resourceNeeds.some(need => need.personId === target.personId && need.dateStr === target.dateStr && need.status !== 'Borttaget')
+      || resourceOrders.some(order => order.personId === target.personId && order.dateStr === target.dateStr && order.status !== 'Avbruten')
+      || fills.some(fill => fill.personId === target.personId && fill.dateStr === target.dateStr))) {
+      setScheduleVacancyConfirmation(null);
+      return;
+    }
+    targets.forEach(target => createResourceNeed(target.personId, target.dateStr, target.shift!,
+      RUNTIME_ABSENCE_REASONS[target.key], RUNTIME_ABSENCE_SHIFTS[target.key] ? 'frånvaro' : 'vakans', true));
+    setScheduleVacancyConfirmation(null);
+  };
+
   // ── Handlers: drag / drop ──
   const handleDragStartSub = useCallback((e: React.DragEvent, subId: string) => {
     const selectedIds = subScrollRef.current
@@ -8287,6 +8458,7 @@ export const Schema = ({
           <div className="schema-schedule-main">
           <div ref={mainWrapperRef} className="schema-table-wrapper">
             <table className="schema-table" style={{ minWidth: scheduleTableMinWidth }}
+              onContextMenuCapture={careOrganisation ? handleScheduleContextMenuCapture : undefined}
               onMouseDown={careOrganisation ? event => {
                 if (!(event.shiftKey || event.ctrlKey || event.metaKey) || !(event.target instanceof Element)) return;
                 if (event.target.closest('td.schema-day-cell, td.schema-person-context-cell')
@@ -8827,6 +8999,54 @@ export const Schema = ({
             </div>
           </Popup>}
 
+          {scheduleSelectionComment && <Popup visible={true} onHiding={() => setScheduleSelectionComment(null)}
+            title={`Kommentera ${scheduleSelectionComment.cellKeys.length + scheduleSelectionComment.personIds.length} markerade`}
+            width={520} height="auto" showCloseButton={true} dragEnabled={false}
+            wrapperAttr={{ 'data-feedback-dialog-type': 'schedule-selection-comment' }}>
+            <div className="schema-dialog-content schema-need-comment-dialog">
+              <p>Kommentaren läggs i händelseloggen för alla markerade pass och medarbetare.</p>
+              <ul>{[
+                ...scheduleSelectionComment.cellKeys.map(key => {
+                  const divider = key.lastIndexOf('|');
+                  return `${employees.find(employee => employee.id === key.slice(0, divider))?.name ?? 'Medarbetare'} · ${key.slice(divider + 1)}`;
+                }),
+                ...scheduleSelectionComment.personIds.map(id => employees.find(employee => employee.id === id)?.name ?? 'Medarbetare'),
+              ].slice(0, 5).map((label, index) => <li key={`${label}-${index}`}>{label}</li>)}</ul>
+              {scheduleSelectionComment.cellKeys.length + scheduleSelectionComment.personIds.length > 5
+                && <small>och {scheduleSelectionComment.cellKeys.length + scheduleSelectionComment.personIds.length - 5} till</small>}
+              <label>Kommentar
+                <textarea value={scheduleSelectionCommentText} onChange={event => setScheduleSelectionCommentText(event.currentTarget.value)}
+                  rows={4} maxLength={2000} autoFocus placeholder="Skriv en kommentar…" />
+              </label>
+              <div className="schema-dialog-actions">
+                <button type="button" className="btn-primary" disabled={!scheduleSelectionCommentText.trim()} onClick={submitScheduleSelectionComment}>Spara kommentar</button>
+                <button type="button" className="btn-secondary" onClick={() => setScheduleSelectionComment(null)}>Avbryt</button>
+              </div>
+            </div>
+          </Popup>}
+
+          {scheduleVacancyConfirmation && <Popup visible={true} onHiding={() => setScheduleVacancyConfirmation(null)}
+            title={`Skapa ${scheduleVacancyConfirmation.length} vakanser`}
+            width={520} height="auto" showCloseButton={true} dragEnabled={false}
+            wrapperAttr={{ 'data-feedback-dialog-type': 'schedule-create-vacancies' }}>
+            <div className="schema-dialog-content schema-need-comment-dialog">
+              <p>En vakans skapas för varje markerat pass. Kontrollera urvalet innan du fortsätter.</p>
+              <ul>{scheduleVacancyConfirmation.slice(0, 5).map(key => {
+                const divider = key.lastIndexOf('|');
+                const personId = key.slice(0, divider);
+                const dateStr = key.slice(divider + 1);
+                const employee = employees.find(item => item.id === personId);
+                const shift = getScheduleShift(personId, parseDate(dateStr), selectedPass);
+                return <li key={key}>{employee?.name ?? 'Medarbetare'} · {dateStr}{shift ? ` · ${shift.start}–${shift.end}` : ''}</li>;
+              })}</ul>
+              {scheduleVacancyConfirmation.length > 5 && <small>och {scheduleVacancyConfirmation.length - 5} till</small>}
+              <div className="schema-dialog-actions">
+                <button type="button" className="btn-primary" onClick={createSelectedScheduleVacancies}>Skapa vakanser</button>
+                <button type="button" className="btn-secondary" onClick={() => setScheduleVacancyConfirmation(null)}>Avbryt</button>
+              </div>
+            </div>
+          </Popup>}
+
           {careOrganisation && seriesTargets && <Popup visible={true} onHiding={() => setSeriesTargets(null)}
             title={`Hantera passserie · ${seriesTargets.length} pass`} width={650} height="auto" showCloseButton={true} dragEnabled={false}
             wrapperAttr={{ 'data-feedback-dialog-type': 'pass-series' }}>
@@ -8862,6 +9082,38 @@ export const Schema = ({
           </Popup>}
 
           {/* Context menu — the first action changes with the selected pass. */}
+          {scheduleSelectionMenu && createPortal(<div className="schema-selection-context-menu" role="menu"
+            aria-label="Åtgärder för markeringen" style={{ left: scheduleSelectionMenu.x, top: scheduleSelectionMenu.y }}
+            onContextMenu={event => event.preventDefault()} onKeyDown={event => {
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              event.preventDefault();
+              const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+              const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+              buttons[(current + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length]?.focus();
+            }}>
+            <div className="schema-selection-context-heading"><strong>{selectionMenuCount} markerade</strong>
+              <small>{[
+                selectionMenuCells.length ? `${selectionMenuCells.length} ${selectionMenuCells.length === 1 ? 'cell' : 'celler'}` : '',
+                scheduleSelectionMenu.personIds.length ? `${scheduleSelectionMenu.personIds.length} medarbetare` : '',
+              ].filter(Boolean).join(' · ')}</small></div>
+            <button type="button" role="menuitem" disabled={!selectionMenuCanComment}
+              title={selectionMenuCanComment ? 'Kommentera hela markeringen' : 'Kommentarer kräver pass eller medarbetare i hela markeringen.'}
+              onClick={() => handleSelectionMenuAction('comment')}><i className="fa-solid fa-comment" />Kommentera hela markeringen</button>
+            {selectionMenuCells.length > 0 && <>
+              <div className="schema-selection-context-section">Pass och vakanser</div>
+              <button type="button" role="menuitem" disabled={!selectionMenuCanCreateVacancies}
+                title={selectionMenuCanCreateVacancies ? 'Skapa en vakans för varje markerat pass' : 'Välj framtida pass utan befintlig vakans eller beställning, och inga medarbetarnamn.'}
+                onClick={() => handleSelectionMenuAction('create-vacancies')}><i className="fa-solid fa-plus" />Skapa {selectionMenuCells.length} vakanser</button>
+              <button type="button" role="menuitem" disabled={!selectionMenuCanHandleSeries}
+                title={selectionMenuCanHandleSeries ? 'Hantera alla markerade pass tillsammans' : 'Välj öppna vakanta pass på samma enhet och med samma roll, utan medarbetarnamn.'}
+                onClick={() => handleSelectionMenuAction('series')}><i className="fa-solid fa-layer-group" />Hantera passserie</button>
+              <button type="button" role="menuitem" disabled={!selectionMenuCanOrder}
+                title={selectionMenuCanOrder ? 'Beställ bemanning för alla markerade vakanser' : 'Välj öppna vakanser utan beställning och utan medarbetarnamn.'}
+                onClick={() => handleSelectionMenuAction('order')}><i className="fa-solid fa-people-arrows-left-right" />Beställ {selectionMenuCells.length} vakanser</button>
+            </>}
+            <div className="schema-selection-context-section" />
+            <button type="button" role="menuitem" onClick={() => handleSelectionMenuAction('clear')}><i className="fa-solid fa-xmark" />Rensa markering</button>
+          </div>, document.body)}
           <ContextMenu
             target=".schema-ctx-cell"
             showEvent="contextmenu"
