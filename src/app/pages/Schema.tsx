@@ -56,6 +56,7 @@ interface ScheduleSelectionTargets {
 interface ScheduleSelectionMenu extends ScheduleSelectionTargets {
   x: number;
   y: number;
+  fromPersonDetail?: boolean;
 }
 
 interface PreschoolDayPattern {
@@ -3240,12 +3241,9 @@ function PassDetailCard({ state, onSaveTime, resourceNeed, resourceNeedOrder, as
   );
 }
 
-function PersonDetailCard({ employee, competencies, shiftDates, selectedDate, onSelectDate }: {
+function PersonDetailCard({ employee, competencies }: {
   employee: ScheduleEmployee;
   competencies: string[];
-  shiftDates: string[];
-  selectedDate: string;
-  onSelectDate: (dateStr: string) => void;
 }) {
   return (
     <div className="order-detail-card person-detail-card">
@@ -3253,9 +3251,6 @@ function PersonDetailCard({ employee, competencies, shiftDates, selectedDate, on
         <DetailFact label="Organisation">{employee.organisation}</DetailFact>
         <DetailFact label="Anställningsgrupp">{employee.fmgGroup}</DetailFact>
         <DetailFact label="Kompetenser"><div className="person-detail-competencies">{competencies.map(competency => <span key={competency}>{competency}</span>)}</div></DetailFact>
-      </dl></DetailSection>
-      <DetailSection title="Datum för åtgärd" icon="fa-calendar-check"><dl className="schema-detail-facts">
-        <DetailFact label="Välj passdatum"><select value={selectedDate} onChange={event => onSelectDate(event.currentTarget.value)} disabled={shiftDates.length === 0}>{shiftDates.length > 0 ? shiftDates.map(dateStr => <option key={dateStr} value={dateStr}>{fmtDay(parseDate(dateStr))}</option>) : <option value="">Inget pass i aktuell period</option>}</select></DetailFact>
       </dl></DetailSection>
     </div>
   );
@@ -4680,7 +4675,7 @@ export const Schema = ({
   const [minimumPassType, setMinimumPassType] = useState('dag');
 
   // ── Refs ──
-  const ctxRef           = useRef<{ personId: string; dateStr: string; type: ContextTargetType; activity?: ScheduleActivity } | null>(null);
+  const ctxRef           = useRef<{ personId: string; dateStr: string; type: ContextTargetType; activity?: ScheduleActivity; fromPersonDetail?: boolean } | null>(null);
   const mainWrapperRef   = useRef<HTMLDivElement>(null);
   const presenceScrollRef = useRef<HTMLDivElement>(null);
   const subScrollRef     = useRef<HTMLDivElement>(null);
@@ -4867,7 +4862,7 @@ export const Schema = ({
   useEffect(() => {
     const onCtx = (e: MouseEvent) => {
       if (careOrganisation && selectedScheduleItemCount > 1 && e.target instanceof Element) {
-        const selectedCell = e.target.closest<HTMLElement>('td[data-feedback-anchor^="schedule-cell:"]');
+        const selectedCell = e.target.closest<HTMLElement>('td[data-feedback-anchor^="schedule-cell:"], td.schema-person-schedule-cell');
         const selectedPerson = e.target.closest<HTMLElement>('td.schema-person-context-cell');
         const selectedCellKey = selectedCell?.dataset.personId && selectedCell.dataset.dateStr
           ? `${selectedCell.dataset.personId}|${selectedCell.dataset.dateStr}` : '';
@@ -4898,6 +4893,7 @@ export const Schema = ({
           dateStr:  el.dataset.dateStr!,
           type:     el.dataset.ctxType as ContextTargetType,
           activity,
+          fromPersonDetail: Boolean(el.closest('[data-feedback-dialog-type="employee-detail"]')),
         };
         setHighlightedScheduleObject({
           personId: ctxRef.current.personId,
@@ -5101,9 +5097,9 @@ export const Schema = ({
     setScheduleSelectionMenu(null);
     clearScheduleFocus();
   };
-  const handleScheduleContextMenuCapture = (event: React.MouseEvent<HTMLTableElement>) => {
+  const handleScheduleContextMenuCapture = (event: React.MouseEvent<HTMLTableElement>, fromPersonDetail = false) => {
     if (!careOrganisation || !(event.target instanceof Element)) return;
-    const cell = event.target.closest<HTMLElement>('td[data-feedback-anchor^="schedule-cell:"]');
+    const cell = event.target.closest<HTMLElement>('td[data-feedback-anchor^="schedule-cell:"], td.schema-person-schedule-cell');
     const person = event.target.closest<HTMLElement>('td.schema-person-context-cell');
     const cellKey = cell?.dataset.personId && cell.dataset.dateStr ? `${cell.dataset.personId}|${cell.dataset.dateStr}` : '';
     const personId = person?.dataset.personId ?? '';
@@ -5116,6 +5112,7 @@ export const Schema = ({
         x: Math.max(8, Math.min(event.clientX, window.innerWidth - 290)),
         y: Math.max(8, Math.min(event.clientY, window.innerHeight - 360)),
         cellKeys: [...selectedScheduleCellKeys], personIds: [...selectedSchedulePersonIds],
+        fromPersonDetail,
       });
       return;
     }
@@ -5593,16 +5590,17 @@ export const Schema = ({
   const personDetailShiftDates = useMemo(() => {
     if (!personDetailEmployee) return [];
     return getPeriodDates(viewStart, period, columns)
-      .filter(date => Boolean(getScheduleShift(personDetailEmployee.id, date, 'alla')))
+      .filter(date => Boolean(getScheduleShift(personDetailEmployee.id, date, selectedPass)))
       .map(toDateStr);
-  }, [absenceVersion, columns, getScheduleShift, period, personDetailEmployee, viewStart]);
+  }, [absenceVersion, columns, getScheduleShift, period, personDetailEmployee, selectedPass, viewStart]);
   useEffect(() => {
     if (!personDetailEmployee) {
       setPersonDetailDate('');
       return;
     }
-    setPersonDetailDate(current => personDetailShiftDates.includes(current) ? current : personDetailShiftDates[0] ?? '');
-  }, [personDetailEmployee?.id, personDetailShiftDates]);
+    setPersonDetailDate(current => period === 'ar' ? '' : personDetailShiftDates.includes(current)
+      ? current : personDetailShiftDates.includes(TODAY_STR) ? TODAY_STR : personDetailShiftDates[0] ?? '');
+  }, [period, personDetailEmployee?.id, personDetailShiftDates]);
   const passDetailKey = detailState ? `${detailState.empId}|${detailState.dateStr}` : '';
   const passDetailAssignmentFailure = detailState ? assignmentFailures[passDetailKey] : undefined;
   const passDetailResourceNeed = resourceNeedPrototype && detailState
@@ -6121,6 +6119,7 @@ export const Schema = ({
 
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
   const lastFeedbackPeriodRef = useRef<PeriodType>(period);
+  const periodNavigationTargetRef = useRef<Date | null>(null);
   useEffect(() => {
     setSelectedGroups(careOrganisation && defaultCareGroupId ? [defaultCareGroupId] : []);
     setSelectedPass('alla');
@@ -6129,7 +6128,9 @@ export const Schema = ({
   useEffect(() => {
     if (feedbackViewParts && lastFeedbackPeriodRef.current === period) return;
     lastFeedbackPeriodRef.current = period;
-    setViewStart(initialPeriodStart(period, new Date(TODAY_STR)));
+    const navigationTarget = periodNavigationTargetRef.current;
+    periodNavigationTargetRef.current = null;
+    setViewStart(navigationTarget ?? initialPeriodStart(period, new Date(TODAY_STR)));
   }, [period, selectedOrganisation]);
   const toggleGroup = (id: string) => setCollapsedGroups(current =>
     current.includes(id) ? current.filter(groupId => groupId !== id) : [...current, id],
@@ -6391,8 +6392,14 @@ export const Schema = ({
   });
 
   const changePeriod = (p: PeriodType) => {
+    periodNavigationTargetRef.current = null;
     setPeriod(p);
     setViewStart(initialPeriodStart(p, new Date(TODAY_STR)));
+  };
+  const openSchedulePeriod = (nextPeriod: PeriodType, startDate: Date) => {
+    periodNavigationTargetRef.current = nextPeriod === period ? null : startDate;
+    setPeriod(nextPeriod);
+    setViewStart(startDate);
   };
 
   // ── Handlers: sub panel ──
@@ -7881,6 +7888,7 @@ export const Schema = ({
         && !((careCanManage || careCanStaff) && action === 'order-resource')
         && !(careCanStaff && ['find-substitute', 'find-activity-substitute', 'assign-direct'].includes(action))) return;
     }
+    if (target.fromPersonDetail) setPersonDetailId(null);
     const remainingPass = remainingPasses.find(pass => pass.id === target.personId && pass.dateStr === target.dateStr);
     if (action === 'find-activity-substitute' && selectedAction.activity) {
       const activity = selectedAction.activity;
@@ -8032,6 +8040,7 @@ export const Schema = ({
     if (!menu) return;
     setScheduleSelectionMenu(null);
     if (action === 'clear') { clearScheduleSelection(); return; }
+    if (menu.fromPersonDetail) setPersonDetailId(null);
     if (action === 'comment' && selectionMenuCanComment) {
       setScheduleSelectionComment({ cellKeys: menu.cellKeys, personIds: menu.personIds });
       setScheduleSelectionCommentText('');
@@ -8225,6 +8234,119 @@ export const Schema = ({
   const activeResourceOrderIds = new Set(activeResourceOrders.map(order => order.id));
   const resourceNeedBoardCount = activeResourceOrders.length
     + visibleResourceNeeds.filter(need => need.status !== 'Borttaget' && !activeResourceOrderIds.has(`resource-order-${need.id}`)).length;
+
+  const personDetailSchedule = personDetailEmployee ? <div className="schema-person-schedule" aria-label={`Schema för ${personDetailEmployee.name}, ${periodLabel(viewStart, period)}`}>
+    <div className="schema-person-schedule-caption"><strong>Schema</strong><span>{periodLabel(viewStart, period)}</span>
+      {viewType !== 'year-columns' && <small>Välj ett pass för Sjukanmäl · dubbelklicka för passdetaljer · högerklicka för åtgärder</small>}
+    </div>
+    <div className="schema-person-schedule-scroll">
+      <table className={`schema-table schema-person-schedule-table schema-person-schedule-${viewType}`}
+        style={{ minWidth: columns.length * (viewType === 'year-columns' ? 100 : 130) }}
+        onContextMenuCapture={careOrganisation ? event => handleScheduleContextMenuCapture(event, true) : undefined}
+        onMouseDown={careOrganisation ? event => {
+          if ((event.shiftKey || event.ctrlKey || event.metaKey) && event.target instanceof Element
+            && event.target.closest('td.schema-person-schedule-cell')) event.preventDefault();
+        } : undefined}>
+        <thead><tr>{columns.map(column => <th key={toDateStr(column.date)} className={`${column.isWeekend ? 'schema-weekend-header ' : ''}${toDateStr(column.date) === TODAY_STR ? 'schema-today-header' : ''}`}
+          onDoubleClick={viewType === 'month-columns' ? () => openSchedulePeriod('vecka', monWeekStart(column.date))
+            : viewType === 'year-columns' ? () => openSchedulePeriod('manad', monthStart(column.date)) : undefined}>
+          <span className="schema-col-main">{column.header}</span>{column.subHeader && <span className="schema-col-sub">{column.subHeader}</span>}
+        </th>)}</tr></thead>
+        <tbody><tr>{columns.map(column => {
+          const dateStr = toDateStr(column.date);
+          if (viewType === 'year-columns') {
+            const count = monthShiftCount(personDetailEmployee.id, column.date.getFullYear(), column.date.getMonth(), selectedPass);
+            const absences = monthAbsenceCount(personDetailEmployee.id, column.date.getFullYear(), column.date.getMonth());
+            const openMonth = () => openSchedulePeriod('manad', monthStart(column.date));
+            return <td key={dateStr} className="schema-person-schedule-month-summary" tabIndex={0} role="button"
+              title="Dubbelklicka för att visa månadens dagar" onDoubleClick={openMonth}
+              onKeyDown={event => { if (event.key === 'Enter') openMonth(); }}>
+              <strong>{count}</strong><span>pass</span>{absences > 0 && <small>{absences} frånvaro</small>}
+            </td>;
+          }
+          const shift = getScheduleShift(personDetailEmployee.id, column.date, selectedPass);
+          const key = `${personDetailEmployee.id}|${dateStr}`;
+          const previousDate = addDays(column.date, -1);
+          const previousDateStr = toDateStr(previousDate);
+          const previousShift = alwaysShowResourceNeeds && (selectedPass === 'alla' || selectedPass === 'natt')
+            ? getScheduleShift(personDetailEmployee.id, previousDate, 'alla') : null;
+          const nightCarryColor = previousShift?.type === 'night'
+            ? getColorScheme(personDetailEmployee.id, previousDateStr, fills, vacancyKeys) : null;
+          const isAbsent = Boolean(RUNTIME_ABSENCE_SHIFTS[key]);
+          const isVacant = vacancyKeys.includes(key);
+          const ctxType: ContextTargetType | undefined = shift ? isAbsent ? isVacant ? 'vacant' : 'absence' : 'normal' : undefined;
+          const color = shift ? getColorScheme(personDetailEmployee.id, dateStr, fills, vacancyKeys) : 'normal';
+          const fill = fills.find(item => item.personId === personDetailEmployee.id && item.dateStr === dateStr);
+          const candidateId = internalCandidateId(personDetailEmployee.id);
+          const selfAvailability = !shift ? getSubAvailability(candidateId, column.date, effectiveAvailabilityOverrides, substituteAbsences) : null;
+          const assignedPass = fills.find(item => item.substituteId === candidateId && item.dateStr === dateStr);
+          const assignedActivity = Object.values(activityFills).find(item => item.substituteId === candidateId && item.dateStr === dateStr);
+          const bookedAssignment = assignedActivity
+            ? { start: assignedActivity.shift.start, end: assignedActivity.shift.end, name: assignedActivity.substituteName }
+            : assignedPass?.shift ? { start: assignedPass.shift.start, end: assignedPass.shift.end, name: assignedPass.person.name } : undefined;
+          const need = resourceNeedPrototype ? resourceNeeds.find(item => item.personId === personDetailEmployee.id && item.dateStr === dateStr && item.status !== 'Borttaget') : undefined;
+          const needOrder = need ? resourceOrders.find(item => item.id === `resource-order-${need.id}` && item.status !== 'Avbruten') : undefined;
+          const order = needOrder ?? resourceOrders.find(item => item.personId === personDetailEmployee.id && item.dateStr === dateStr && item.status !== 'Avbruten');
+          const status = order?.status ?? need?.workflowStatus ?? need?.status;
+          const activities = shift ? getCellActivities(personDetailEmployee.id, column.date) : [];
+          const visibleActivities = activities.filter(activity => timeToMinutes(activity.end) <= timeToMinutes(activity.start)
+            || selectedActivityFilters.length === 0 || selectedActivityFilters.includes(activity.kind));
+          const openPass = () => {
+            if (!shift) return;
+            setPersonDetailId(null);
+            handleOpenDetail(personDetailEmployee.id, personDetailEmployee.name, personDetailEmployee.role, dateStr, shift,
+              careOrganisation && isAbsent ? 'absence' : color);
+          };
+          const hasMessages = messageEntities.has(`pass:${key}`);
+          const unread = unreadMessageEntities.has(`pass:${key}`);
+          return <td key={dateStr} data-feedback-anchor={`person-detail-cell:${personDetailEmployee.id}:${dateStr}`}
+            data-person-id={personDetailEmployee.id} data-date-str={dateStr} data-ctx-type={ctxType}
+            data-activities={JSON.stringify(activities)} aria-selected={selectedScheduleCellKeySet.has(key)}
+            className={['schema-person-schedule-cell', 'schema-day-cell',
+              'schema-activity-timeline-cell', viewType === 'month-columns' ? 'schema-month-col-cell' : '',
+              column.isWeekend ? 'schema-weekend-cell' : '', dateStr === TODAY_STR ? 'schema-today-col' : '',
+              ctxType ? 'schema-ctx-cell' : '', selectedScheduleCellKeySet.has(key) ? 'schema-grid-cell-selected' : '',
+              personDetailDate === dateStr ? 'schema-person-schedule-date-selected' : '',
+            ].filter(Boolean).join(' ')} tabIndex={0}
+            onClick={event => { setPersonDetailDate(shift ? dateStr : ''); handleScheduleCellClick(event, personDetailEmployee.id, dateStr); }}
+            onDoubleClick={openPass}
+            onKeyDown={event => {
+              if (event.key === 'Enter') { event.preventDefault(); openPass(); }
+              if (event.key === ' ' && !event.repeat) { event.preventDefault(); event.currentTarget.click(); }
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault();
+                const bounds = event.currentTarget.getBoundingClientRect();
+                event.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: bounds.left + 20, clientY: bounds.bottom }));
+              }
+            }}>
+            <MessageIndicator hasMessages={hasMessages} unread={unread} className="schema-new-message-indicator-cell" />
+            {ctxType && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för ${personDetailEmployee.name}, ${dateStr}`} />}
+            <ActivityTimelineCell shift={shift} activities={visibleActivities} activityFills={activityFills}
+                  availability={selfAvailability} bookedAssignment={bookedAssignment}
+                  absenceLabel={isAbsent ? `Frånvaro${RUNTIME_ABSENCE_REASONS[key] ? ` · ${RUNTIME_ABSENCE_REASONS[key]}` : ''}` : undefined}
+                  vacancyLabel={need ? undefined : isVacant ? 'Vakans' : undefined} statusLabel={status}
+                  assignedSubstituteName={need?.assignedSubstituteName ?? fill?.person.name}
+                  resourceNeedCreatedBy={need?.createdBy} resourceNeedSource={need?.source}
+                  resourceNeedDisplayStatus={status} resourceNeedHandler={order?.handledBy ?? need?.handledBy}
+                  isOrdered={Boolean(order && order.status !== 'Tillsatt')} resourceStatus={Boolean(need || order)}
+                  isPast={dateStr < TODAY_STR} hospitalMode={alwaysShowResourceNeeds} careMode={careOrganisation}
+                  selectedActivityId={highlightedScheduleObject?.personId === personDetailEmployee.id && highlightedScheduleObject.dateStr === dateStr ? highlightedScheduleObject.activityId : undefined}
+                  carryInShift={nightCarryColor ? previousShift : null}
+                  carryInActivities={nightCarryColor ? getCellActivities(personDetailEmployee.id, previousDate).filter(activity => timeToMinutes(activity.end) <= timeToMinutes(activity.start)) : []}
+                  carryInAbsenceLabel={nightCarryColor === 'absence' ? `Frånvaro${RUNTIME_ABSENCE_REASONS[`${personDetailEmployee.id}|${previousDateStr}`] ? ` · ${RUNTIME_ABSENCE_REASONS[`${personDetailEmployee.id}|${previousDateStr}`]}` : ''}` : undefined}
+                  carryInVacancyLabel={nightCarryColor === 'vacant' ? 'Vakans' : undefined}
+                  carryInIsOrdered={Boolean(order && order.status !== 'Tillsatt')} carryInIsPast={previousDateStr < TODAY_STR}
+                  onCarryInDoubleClick={nightCarryColor && previousShift ? () => {
+                    setPersonDetailId(null);
+                    handleOpenDetail(personDetailEmployee.id, personDetailEmployee.name, personDetailEmployee.role, previousDateStr, previousShift, nightCarryColor);
+                  } : undefined}
+                  onPassDragStart={resourceNeedPrototype ? (event, targetShift) => handleSchedulePassDragStart(event, personDetailEmployee.id, dateStr, targetShift) : undefined}
+                  onPassDragOver={handleCellDragOver} onPassDrop={(event, targetShift) => handleCellDrop(event, personDetailEmployee.id, dateStr, targetShift)} />
+          </td>;
+        })}</tr></tbody>
+      </table>
+    </div>
+  </div> : null;
 
   // ─── Render ───────────────────────────────────────────────────────────────
 
@@ -8430,7 +8552,7 @@ export const Schema = ({
                 displayExpr="label"
                 valueExpr="id"
                 value={period}
-                onValueChanged={e => changePeriod(e.value as PeriodType)}
+                onValueChanged={e => { if (e.event) changePeriod(e.value as PeriodType); }}
                 width={155}
                 stylingMode="outlined"
               />
@@ -8492,9 +8614,9 @@ export const Schema = ({
                     const dailyTarget = dailyCoverage ? dailyCoverage.present + dailyCoverage.absent : 0;
                     const isNavCol = viewType === 'month-columns' || viewType === 'year-columns';
                     const handleColDblClick = viewType === 'month-columns'
-                      ? () => { setPeriod('vecka'); setViewStart(monWeekStart(col.date)); }
+                      ? () => openSchedulePeriod('vecka', monWeekStart(col.date))
                       : viewType === 'year-columns'
-                      ? () => { setPeriod('manad'); setViewStart(monthStart(col.date)); }
+                      ? () => openSchedulePeriod('manad', monthStart(col.date))
                       : undefined;
                     return (
                       <th
@@ -8679,7 +8801,7 @@ export const Schema = ({
                                 data-date-str={ds}
                                 onClick={event => handleScheduleCellClick(event, emp.id, ds)}
                                 aria-selected={selectedScheduleCellKeySet.has(`${emp.id}|${ds}`)}
-                                onDoubleClick={() => { setPeriod('manad'); setViewStart(monthStart(col.date)); }}
+                                onDoubleClick={() => openSchedulePeriod('manad', monthStart(col.date))}
                                 title="Dubbelklicka för att gå till månadsvyn"
                               >
                                 {(cnt > 0 || abs > 0) && (
@@ -9465,19 +9587,17 @@ export const Schema = ({
           kicker="Medarbetare"
           title={personDetailEmployee?.name ?? 'Medarbetare'}
           description={personDetailEmployee ? `${personDetailEmployee.role} · ${personDetailEmployee.department}` : ''}
+          headerContent={personDetailSchedule}
           activities={personDetailActivities}
           includeDefaultActivities={false}
           details={personDetailEmployee ? (
             <PersonDetailCard
               employee={personDetailEmployee}
               competencies={getEmployeeCompetencies(personDetailEmployee.role)}
-              shiftDates={personDetailShiftDates}
-              selectedDate={personDetailDate}
-              onSelectDate={setPersonDetailDate}
             />
           ) : null}
           actions={personDetailEmployee && <div className="case-activity-action-buttons">
-            <button type="button" className="btn-primary" disabled={!personDetailDate} onClick={() => personDetailDate && handlePersonReportSick(personDetailDate)}><i className="fa-solid fa-calendar-xmark" /> Sjukanmäl</button>
+            <button type="button" className="btn-primary" disabled={!personDetailDate} title={personDetailDate ? `Sjukanmäl ${fmtDay(parseDate(personDetailDate))}` : 'Välj ett pass i schemaraden'} onClick={() => personDetailDate && handlePersonReportSick(personDetailDate)}><i className="fa-solid fa-calendar-xmark" /> Sjukanmäl</button>
             <button type="button" className="btn-secondary" onClick={handleShowPersonInSchedule}><i className="fa-solid fa-calendar-days" /> Visa i schema</button>
           </div>}
           onPostMessage={personDetailEmployee ? activity => addPersonActivity(personDetailEmployee.id, activity) : undefined}

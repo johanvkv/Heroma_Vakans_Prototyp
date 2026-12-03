@@ -53,6 +53,7 @@ interface CaseActivityModalProps {
   kicker?: string;
   title?: string;
   description?: string;
+  headerContent?: React.ReactNode;
   status?: { label: string; tone?: CaseActivityStatusTone };
   details?: React.ReactNode;
   actions?: React.ReactNode;
@@ -72,6 +73,7 @@ export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
   kicker = 'Ärende 2025-0614',
   title = 'Händelser och kommunikation',
   description = 'All aktivitet i ärendet samlad på ett ställe',
+  headerContent,
   status,
   details,
   actions,
@@ -141,6 +143,8 @@ export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
           </div>
           <button className="case-activity-close" onClick={onClose} aria-label="Stäng dialogen"><i className="fa-solid fa-xmark" /></button>
         </header>
+
+        {headerContent && <div className="case-activity-header-content">{headerContent}</div>}
 
         <div className="case-activity-toolbar">
           <label className="case-activity-filter-select">
