@@ -131,19 +131,21 @@
 
 /* The employee dialog keeps the schedule visible above a compact activity log. */
 .case-activity-modal[data-feedback-dialog-type="employee-detail"] {
-  height: min(680px, calc(100dvh - 40px));
+  width: min(1100px, 96vw) !important;
+  height: min(760px, calc(100dvh - 24px));
+  max-height: calc(100dvh - 24px);
   min-height: 0;
 }
 .case-activity-header-content { flex: 0 0 auto; min-width: 0; }
-.schema-person-schedule { min-width: 0; padding: 8px 18px 10px; border-bottom: 1px solid #e8e3ee; background: #faf9fc; }
-.schema-person-schedule-caption { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 9px; margin-bottom: 6px; color: #4a4155; font-size: 11px; }
+.schema-person-schedule { min-width: 0; padding: 6px 16px; border-bottom: 1px solid #e8e3ee; background: #faf9fc; }
+.schema-person-schedule-caption { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 9px; margin-bottom: 3px; color: #4a4155; font-size: 10px; line-height: 12px; }
 .schema-person-schedule-caption strong { color: #43315f; }
 .schema-person-schedule-caption small { margin-left: auto; color: #807789; font-size: 10px; }
 .schema-person-schedule-scroll { max-width: 100%; overflow-x: auto; overflow-y: hidden; border: 1px solid #dcd5e6; border-radius: 6px; background: #fff; }
 .schema-person-schedule-table { margin: 0; }
-.schema-person-schedule-table thead th { padding: 4px 7px; background: #ece9f2; font-size: 11px; }
-.schema-person-schedule-table .schema-col-main { font-size: 11px; }
-.schema-person-schedule-table .schema-col-sub { font-size: 10px; }
+.schema-table.schema-person-schedule-table thead th { height: 20px; padding: 1px 5px; background: #ece9f2; font-size: 9px; line-height: 1; }
+.schema-person-schedule-table .schema-col-main { font-size: 9px; line-height: 10px; }
+.schema-person-schedule-table .schema-col-sub { font-size: 8px; line-height: 9px; }
 .schema-person-schedule-table td.schema-person-schedule-cell { position: relative; height: 58px; cursor: pointer; }
 .schema-person-schedule-table td.schema-person-schedule-cell:focus-visible { outline: 2px solid #684ab3; outline-offset: -2px; }
 .schema-person-schedule-table td.schema-person-schedule-date-selected { box-shadow: inset 0 0 0 2px #684ab3; }
