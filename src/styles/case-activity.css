@@ -153,7 +153,24 @@
 .case-activity-modal[data-feedback-dialog-type="employee-detail"] .case-activity-order-details { width: 265px; flex-basis: 265px; overflow-y: hidden; }
 .case-activity-modal[data-feedback-dialog-type="employee-detail"] .case-activity-stream { min-height: 0; }
 .case-activity-modal[data-feedback-dialog-type="employee-detail"] .case-activity-actions { overflow: hidden; }
-body:has(.case-activity-modal[data-feedback-dialog-type="employee-detail"]) .dx-overlay-wrapper { z-index: 11010 !important; }
+body:has(.case-activity-modal[data-feedback-dialog-type="employee-detail"], .case-activity-modal[data-feedback-dialog-type="pass-detail"]) .dx-overlay-wrapper { z-index: 11010 !important; }
+
+.schema-pass-detail-schedule { min-width: 0; padding: 9px 18px 11px; border-bottom: 1px solid #e8e3ee; background: #faf9fc; }
+.schema-pass-detail-schedule-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; color: #4a4155; font-size: 11px; }
+.schema-pass-detail-schedule-heading strong { color: #43315f; }
+.schema-pass-detail-schedule-heading small { margin-left: auto; color: #807789; font-size: 10px; }
+.schema-pass-detail-chart { position: relative; min-width: 0; padding: 8px 12px 9px; border: 1px solid #dcd5e6; border-radius: 6px; background: #fff; }
+.schema-pass-detail-chart.schema-ctx-cell { cursor: context-menu; }
+.schema-pass-detail-time-axis { display: flex; justify-content: space-between; padding-right: 1px; color: #777282; font-size: 10px; }
+.schema-pass-detail-chart .schema-activity-timeline { margin-top: 2px; }
+.schema-pass-detail-chart .schema-context-kebab-cell { top: 8px; right: 7px; transform: none; }
+.schema-pass-detail-activity-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 16px; margin-top: 7px; padding-top: 7px; border-top: 1px solid #ebe6f0; }
+.schema-pass-detail-activity-item { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 7px; min-width: 0; padding: 3px 4px; border-radius: 4px; color: #4d4657; font-size: 11px; }
+.schema-pass-detail-chart.schema-ctx-cell .schema-pass-detail-activity-item { cursor: context-menu; }
+.schema-pass-detail-chart.schema-ctx-cell .schema-pass-detail-activity-item:hover { background: #f2eef9; }
+.schema-pass-detail-activity-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schema-pass-detail-activity-item time { color: #665c70; white-space: nowrap; }
+.schema-pass-detail-no-activities { color: #817a87; font-size: 11px; }
 
 @media (max-height: 700px) {
   .case-activity-modal[data-feedback-dialog-type="employee-detail"] .case-activity-order-details { overflow-y: auto; }
@@ -164,4 +181,7 @@ body:has(.case-activity-modal[data-feedback-dialog-type="employee-detail"]) .dx-
   .case-activity-modal[data-feedback-dialog-type="employee-detail"] .case-activity-order-details { width: auto; flex-basis: auto; max-height: 28%; }
   .schema-person-schedule { padding: 7px 10px; }
   .schema-person-schedule-caption small { display: none; }
+  .schema-pass-detail-schedule { padding: 7px 10px; }
+  .schema-pass-detail-schedule-heading small { display: none; }
+  .schema-pass-detail-activity-list { grid-template-columns: 1fr; }
 }

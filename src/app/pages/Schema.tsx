@@ -2998,7 +2998,7 @@ function careStaffingInput(item: ResourceNeed | ResourceOrder, fallbackActivitie
   };
 }
 
-function CareStaffingDetails({ initial, units, defaultUnitId, canEdit = false, onSave, onCancel, assignmentNeedsReview = false, onConfirmAssignment, formId, footerActions = false, onDirtyChange, absenceInfo, onOpenAbsentPerson }: {
+function CareStaffingDetails({ initial, units, defaultUnitId, canEdit = false, onSave, onCancel, assignmentNeedsReview = false, onConfirmAssignment, formId, footerActions = false, onDirtyChange, absenceInfo, onOpenAbsentPerson, hideActivities = false }: {
   initial?: NewCareVacancyInput;
   units: CareUnit[];
   defaultUnitId: string;
@@ -3012,6 +3012,7 @@ function CareStaffingDetails({ initial, units, defaultUnitId, canEdit = false, o
   onDirtyChange?: (dirty: boolean) => void;
   absenceInfo?: { personId: string; personName: string; reason?: AbsenceReason };
   onOpenAbsentPerson?: (personId: string) => void;
+  hideActivities?: boolean;
 }) {
   const creating = !initial;
   const editing = creating || canEdit;
@@ -3140,12 +3141,12 @@ function CareStaffingDetails({ initial, units, defaultUnitId, canEdit = false, o
           <DetailFact label="Frånvaroorsak">{absenceInfo.reason ?? 'Ej angiven'}</DetailFact>
         </>}
       </dl></DetailSection>
-      <DetailSection title="Aktiviteter" icon="fa-list-check"><dl className="schema-detail-facts">
+      {!hideActivities && <DetailSection title="Aktiviteter" icon="fa-list-check"><dl className="schema-detail-facts">
         {activities.length ? activities.map(activity => <DetailFact key={activity.id} label={CARE_ACTIVITY_TYPES[activity.kind].label}>
           {activity.start}–{activity.end}
         </DetailFact>)
           : <DetailFact label="Aktiviteter">Inga aktiviteter registrerade</DetailFact>}
-      </dl></DetailSection>
+      </dl></DetailSection>}
     </>}
   </div>;
 }
@@ -3223,7 +3224,7 @@ function PassDetailCard({ state, onSaveTime, resourceNeed, resourceNeedOrder, as
   return (
     <div className="order-detail-card pass-detail-card">
       {careStaffing && <CareStaffingDetails key={`${state.empId}|${state.dateStr}|${state.shift.start}|${state.shift.end}`}
-        initial={careStaffing} units={[]} defaultUnitId={careStaffing.unitId} />}
+        initial={careStaffing} units={[]} defaultUnitId={careStaffing.unitId} hideActivities />}
       <DetailSection title="Passuppgifter" icon="fa-calendar-day"><dl className="schema-detail-facts">
         {!careStaffing && <DetailFact label="Arbetstid"><div className="order-detail-time-editor"><label>Starttid<input type="time" value={start} onChange={event => setStart(event.currentTarget.value)} /></label><span>–</span><label>Sluttid<input type="time" value={end} onChange={event => setEnd(event.currentTarget.value)} /></label>{timeChanged && <button type="button" className="btn-secondary" onClick={() => onSaveTime(start, end)}>Spara tid</button>}</div></DetailFact>}
         {!isSchoolScenario(organisation) && <DetailFact label="Passtyp">{SHIFT_LABELS[state.shift.type]}{passInfo ? ` · ${passInfo}` : ''}</DetailFact>}
@@ -4675,7 +4676,7 @@ export const Schema = ({
   const [minimumPassType, setMinimumPassType] = useState('dag');
 
   // ── Refs ──
-  const ctxRef           = useRef<{ personId: string; dateStr: string; type: ContextTargetType; activity?: ScheduleActivity; fromPersonDetail?: boolean } | null>(null);
+  const ctxRef           = useRef<{ personId: string; dateStr: string; type: ContextTargetType; activity?: ScheduleActivity; fromPersonDetail?: boolean; fromPassDetail?: boolean } | null>(null);
   const mainWrapperRef   = useRef<HTMLDivElement>(null);
   const presenceScrollRef = useRef<HTMLDivElement>(null);
   const subScrollRef     = useRef<HTMLDivElement>(null);
@@ -4894,6 +4895,7 @@ export const Schema = ({
           type:     el.dataset.ctxType as ContextTargetType,
           activity,
           fromPersonDetail: Boolean(el.closest('[data-feedback-dialog-type="employee-detail"]')),
+          fromPassDetail: Boolean(el.closest('[data-feedback-dialog-type="pass-detail"]')),
         };
         setHighlightedScheduleObject({
           personId: ctxRef.current.personId,
@@ -4917,8 +4919,9 @@ export const Schema = ({
         } catch {
           cellActivities = [];
         }
-        if (cellActivities.length > 1 && !isAssigned) {
+        if ((cellActivities.length > 1 || ctxRef.current.fromPassDetail && Boolean(activity)) && !isAssigned) {
           const activityActions = cellActivities
+            .filter(item => !ctxRef.current?.fromPassDetail || !activity || item.id === activity.id)
             .filter(item => !activityFills[item.id])
             .map(getActivityReplacementAction);
           const insertAfterFind = actions.findIndex(action => action.id === 'find-substitute') + 1;
@@ -4931,6 +4934,7 @@ export const Schema = ({
           || (careCanAssess && ['primary', 'make-vacancy', 'create-absence'].includes(action.id))
           || ((careCanManage || careCanStaff) && action.id === 'order-resource')
           || (careCanStaff && ['find-substitute', 'find-activity-substitute', 'assign-direct'].includes(action.id)));
+        if (ctxRef.current.fromPassDetail) actions = actions.filter(action => action.id !== 'show-details');
         setContextActions(actions);
       } else {
         ctxRef.current = null;
@@ -7889,6 +7893,7 @@ export const Schema = ({
         && !(careCanStaff && ['find-substitute', 'find-activity-substitute', 'assign-direct'].includes(action))) return;
     }
     if (target.fromPersonDetail) setPersonDetailId(null);
+    if (target.fromPassDetail) setDetailState(null);
     const remainingPass = remainingPasses.find(pass => pass.id === target.personId && pass.dateStr === target.dateStr);
     if (action === 'find-activity-substitute' && selectedAction.activity) {
       const activity = selectedAction.activity;
@@ -8234,6 +8239,40 @@ export const Schema = ({
   const activeResourceOrderIds = new Set(activeResourceOrders.map(order => order.id));
   const resourceNeedBoardCount = activeResourceOrders.length
     + visibleResourceNeeds.filter(need => need.status !== 'Borttaget' && !activeResourceOrderIds.has(`resource-order-${need.id}`)).length;
+
+  const passDetailTimeline = detailState && passDetailSchedule ? <div className="schema-pass-detail-schedule" aria-label={`Pass och aktiviteter ${fmtDay(parseDate(detailState.dateStr))}`}>
+    <div className="schema-pass-detail-schedule-heading"><strong>Pass och aktiviteter</strong><span>{detailState.shift.start}–{detailState.shift.end}</span>
+      <small>Högerklicka på passet eller en aktivitet för åtgärder</small></div>
+    <div className={`schema-pass-detail-chart${detailState.color !== 'past' && detailState.dateStr >= TODAY_STR ? ' schema-ctx-cell' : ''}`}
+      data-person-id={detailState.empId} data-date-str={detailState.dateStr} data-ctx-type={passDetailContextType}
+      data-activities={JSON.stringify(passDetailSchedule.activities)}>
+      <div className="schema-pass-detail-time-axis" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+      <ActivityTimelineCell shift={detailState.shift} activities={passDetailSchedule.activities} activityFills={activityFills}
+        availability={null} absenceLabel={passDetailSchedule.absenceLabel}
+        statusLabel={passDetailResourceNeed || passDetailOrder ? passDetailStatusLabel : undefined}
+        assignedSubstituteName={passDetailAssignedPerson?.name}
+        resourceNeedSource={passDetailResourceNeed?.source}
+        resourceNeedDisplayStatus={passDetailStatusLabel} resourceNeedHandler={passDetailOrder?.handledBy ?? passDetailResourceNeed?.handledBy}
+        isOrdered={Boolean(passDetailOrder && passDetailOrder.status !== 'Tillsatt')}
+        resourceStatus={Boolean(passDetailResourceNeed || passDetailOrder)}
+        isPast={detailState.dateStr < TODAY_STR} hospitalMode={alwaysShowResourceNeeds} careMode={careOrganisation}
+        selectedActivityId={highlightedScheduleObject?.personId === detailState.empId && highlightedScheduleObject.dateStr === detailState.dateStr
+          ? highlightedScheduleObject.activityId : undefined}
+        onPassDragStart={resourceNeedPrototype ? (event, shift) => handleSchedulePassDragStart(event, detailState.empId, detailState.dateStr, shift) : undefined}
+        onPassDragOver={handleCellDragOver}
+        onPassDrop={(event, shift) => handleCellDrop(event, detailState.empId, detailState.dateStr, shift)} />
+      {detailState.color !== 'past' && detailState.dateStr >= TODAY_STR && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för passet ${detailState.dateStr}`} />}
+      <div className="schema-pass-detail-activity-list">
+        {passDetailSchedule.activities.length ? passDetailSchedule.activities.map(activity => <div key={activity.id}
+          className="schema-pass-detail-activity-item" data-activity-id={activity.id} data-activity-kind={activity.kind}
+          data-activity-label={activity.label} data-activity-start={activity.start} data-activity-end={activity.end}
+          data-activity-actionable="true" title={`Högerklicka för åtgärder: ${activity.label} ${activity.start}–${activity.end}`}>
+          <i className={`person-activity-schedule-swatch ${(careOrganisation ? CARE_ACTIVITY_TYPES : alwaysShowResourceNeeds ? HOSPITAL_ACTIVITY_TYPES : PRESCHOOL_ACTIVITY_TYPES)[activity.kind].className}`} aria-hidden="true" />
+          <span>{activity.label}</span><time>{activity.start}–{activity.end}</time>
+        </div>) : <span className="schema-pass-detail-no-activities">Inga aktiviteter registrerade</span>}
+      </div>
+    </div>
+  </div> : null;
 
   const personDetailSchedule = personDetailEmployee ? <div className="schema-person-schedule" aria-label={`Schema för ${personDetailEmployee.name}, ${periodLabel(viewStart, period)}`}>
     <div className="schema-person-schedule-caption"><strong>Schema</strong><span>{periodLabel(viewStart, period)}</span>
@@ -9496,6 +9535,7 @@ export const Schema = ({
           title={detailState?.empName ?? 'Pass'}
           description={detailState ? `${fmtDay(parseDate(detailState.dateStr))} · ${detailState.shift.start}–${detailState.shift.end} · ${detailState.empRole}` : ''}
           status={passDetailStatusLabel ? { label: passDetailStatusLabel, tone: passDetailStatusTone } : undefined}
+          headerContent={passDetailTimeline}
           activities={passDetailActivities}
           includeDefaultActivities={false}
           details={detailState ? (
