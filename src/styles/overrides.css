@@ -13652,6 +13652,29 @@ input.schema-sub-checkbox:checked::after {
 .schema-person-schedule-table td.schema-absence-cell:not(.schema-partial-absence-cell) {
   background-color: #f3c5ce !important;
 }
+.schema-activity-no-replacement-badge,
+.schema-no-replacement-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #574e65;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 12px;
+  white-space: nowrap;
+}
+.schema-page-hospital td .schema-activity-no-replacement-badge,
+.schema-absence-badge-month.schema-no-replacement-badge {
+  padding: 1px 4px;
+  font-size: 8px;
+  line-height: 10px;
+}
 .schema-page-hospital .schema-activity-legend-swatch.schema-activity-absence-swatch-care {
   box-sizing: border-box;
   border: 1px solid #d78993;
