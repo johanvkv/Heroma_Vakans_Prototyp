@@ -13586,3 +13586,17 @@ input.schema-sub-checkbox:checked::after {
 .schema-candidate-match-detail .schema-candidate-match-method { color: #677384; font-size: 11px; line-height: 1.4; }
 .schema-sub-panel-preschool .schema-activity-availability-window[draggable="true"] { cursor: grab; pointer-events: auto; }
 .schema-sub-panel-preschool .schema-activity-availability-window[draggable="true"]:active { cursor: grabbing; }
+
+/* Frånvaro hör till passet; aktivitetsfärgerna beskriver fortfarande arbetets innehåll. */
+.schema-page-hospital .schema-activity-timeline.schema-activity-timeline-absence,
+.schema-page-hospital .schema-pass-detail-chart:has(.schema-activity-timeline-absence) {
+  background-color: #fff0f2;
+}
+.schema-page-hospital td.schema-absence-cell:not(.schema-grid-cell-selected):not(.schema-schedule-object-selected):not(.schema-schedule-object-related) {
+  background-color: #fff0f2 !important;
+}
+.schema-page-hospital .schema-activity-legend-swatch.schema-activity-absence-swatch-care {
+  box-sizing: border-box;
+  border: 1px solid #d78993;
+  background-color: #fff0f2;
+}

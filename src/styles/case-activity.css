@@ -173,6 +173,9 @@ body:has(.case-activity-modal[data-feedback-dialog-type="employee-detail"], .cas
 .schema-pass-detail-activity-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .schema-pass-detail-activity-item time { color: #665c70; white-space: nowrap; }
 .schema-pass-detail-no-activities { color: #817a87; font-size: 11px; }
+.candidate-compensation-choice { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; border: 0; }
+.candidate-compensation-choice label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.candidate-compensation-choice input { accent-color: var(--primary); }
 
 @media (max-height: 700px) {
   .case-activity-modal[data-feedback-dialog-type="employee-detail"] .case-activity-order-details { overflow-y: auto; }

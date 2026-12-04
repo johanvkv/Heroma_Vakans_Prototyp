@@ -36,7 +36,7 @@
 .schema-create-vacancy-error { margin: 10px 0 0; color: #a42e4c; font-size: 12px; }
 @media (max-width: 650px) { .schema-create-vacancy-basics { grid-template-columns: repeat(2, minmax(0, 1fr)); }.schema-create-vacancy-activity { grid-template-columns: repeat(2, minmax(0, 1fr)); }.schema-create-vacancy-remove-activity { justify-self: end; } }
 
-:is([data-feedback-dialog-type="create-vacancy"], [data-feedback-dialog-type="order-detail"], [data-feedback-dialog-type="resource-need-detail"], [data-feedback-dialog-type="pass-detail"]) .case-activity-order-details:has(.care-staffing-details) { width: 430px; flex-basis: 430px; }
+:is([data-feedback-dialog-type="create-vacancy"], [data-feedback-dialog-type="care-staffing-detail"], [data-feedback-dialog-type="order-detail"], [data-feedback-dialog-type="resource-need-detail"], [data-feedback-dialog-type="pass-detail"]) .case-activity-order-details:has(.care-staffing-details) { width: 430px; flex-basis: 430px; }
 .care-staffing-details .schema-create-vacancy-basics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .care-staffing-details .schema-create-vacancy-activities-heading { margin: 0 0 8px; }
 .care-staffing-details .schema-create-vacancy-activity { grid-template-columns: repeat(2, minmax(0, 1fr)) 30px; }
@@ -57,7 +57,7 @@
 .schema-resource-needs-bulk-actions { flex-wrap: wrap; }
 .schema-resource-needs-bulk-actions .schema-bulk-series-button { flex: 0 0 auto; white-space: nowrap; }
 @media (max-width: 700px) {
-  :is([data-feedback-dialog-type="create-vacancy"], [data-feedback-dialog-type="order-detail"], [data-feedback-dialog-type="resource-need-detail"], [data-feedback-dialog-type="pass-detail"]) .case-activity-order-details:has(.care-staffing-details) { width: auto; flex-basis: auto; max-height: 55%; }
+  :is([data-feedback-dialog-type="create-vacancy"], [data-feedback-dialog-type="care-staffing-detail"], [data-feedback-dialog-type="order-detail"], [data-feedback-dialog-type="resource-need-detail"], [data-feedback-dialog-type="pass-detail"]) .case-activity-order-details:has(.care-staffing-details) { width: auto; flex-basis: auto; max-height: 55%; }
 }
 .schema-page-hospital .schema-schedule-toolbar-controls:has(.schema-series-selection-actions) { flex: 1 1 auto; flex-wrap: wrap; }
 .schema-series-selection-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; color: #493563; font-size: 11px; }
