@@ -13603,6 +13603,21 @@ input.schema-sub-checkbox:checked::after {
 .schema-page-hospital .schema-day-cell-band-unavailable {
   background: repeating-linear-gradient(135deg, #fff0f2 0, #fff0f2 5px, #edb7bf 5px, #edb7bf 7px);
 }
+.schema-page-hospital .schema-activity-availability-window.schema-availability-start {
+  border-right: 0;
+  border-radius: 4px 0 0 4px;
+}
+.schema-page-hospital .schema-activity-availability-window.schema-availability-carry {
+  border-left: 0;
+  border-radius: 0 4px 4px 0;
+}
+.schema-page-hospital .schema-activity-extra-availability-caption {
+  color: #26765b;
+  font-size: 8px;
+  font-weight: 650;
+  line-height: 10px;
+  text-align: center;
+}
 .schema-page-hospital td.schema-activity-timeline-cell > .schema-activity-timeline,
 .schema-page-hospital td.schema-sub-avail-cell > .schema-sub-availability-hitarea { position: relative; z-index: 1; }
 .schema-page-hospital .schema-pass-detail-chart > .schema-pass-detail-time-axis,

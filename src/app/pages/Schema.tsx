@@ -1075,6 +1075,7 @@ if (CARE_PARTIAL_ABSENCE_EXAMPLE) {
   RUNTIME_ABSENCE_REASONS[key] = 'VAB';
   RUNTIME_ABSENCE_INTERVALS[key] = { start: '10:00', end: '14:00' };
 }
+const CARE_SAME_DAY_AVAILABILITY_EXAMPLE: SubAvailability = { startH: 18, startM: 0, endH: 22, endM: 0 };
 
 function createCareAbsenceNeeds(): ResourceNeed[] {
   const today = TODAY_STR;
@@ -1657,6 +1658,17 @@ function timeToMinutes(time: string): number {
   return hours * 60 + minutes;
 }
 
+function availabilityInterval(availability: SubAvailability): AbsenceInterval {
+  return {
+    start: `${String(availability.startH).padStart(2, '0')}:${String(availability.startM).padStart(2, '0')}`,
+    end: `${String(availability.endH).padStart(2, '0')}:${String(availability.endM).padStart(2, '0')}`,
+  };
+}
+
+function carriesAvailabilityToNextDay(availability: SubAvailability | null): availability is SubAvailability {
+  return Boolean(availability && timeToMinutes(availabilityInterval(availability).end) <= timeToMinutes(availabilityInterval(availability).start));
+}
+
 function isValidAbsenceInterval(shift: Shift, interval: AbsenceInterval): boolean {
   if (!interval.start || !interval.end || interval.start === interval.end) return false;
   const shiftStart = timeToMinutes(shift.start);
@@ -1689,11 +1701,12 @@ function DayCellBand({ start, end, tone, portion = 'whole' }: {
   />)}</>;
 }
 
-function ActivityTimelineCell({ shift, activities, activityFills, availability, bookedAssignment, absenceLabel, absenceInterval, vacancyLabel, statusLabel, assignedSubstituteName, resourceNeedCreatedBy, resourceNeedSource, resourceNeedDisplayStatus, resourceNeedHandler, isOrdered = false, resourceStatus = false, isPast, hospitalMode = false, careMode = false, carryInShift, carryInActivities = [], carryInAbsenceLabel, carryInAbsenceInterval, carryInVacancyLabel, carryInIsOrdered = false, carryInAssignedSubstituteName, carryInIsPast = false, selectedActivityId, onCarryInDoubleClick, onPassDragStart, onPassDragOver, onPassDrop }: {
+function ActivityTimelineCell({ shift, activities, activityFills, availability, carryInAvailability, bookedAssignment, absenceLabel, absenceInterval, vacancyLabel, statusLabel, assignedSubstituteName, resourceNeedCreatedBy, resourceNeedSource, resourceNeedDisplayStatus, resourceNeedHandler, isOrdered = false, resourceStatus = false, isPast, hospitalMode = false, careMode = false, carryInShift, carryInActivities = [], carryInAbsenceLabel, carryInAbsenceInterval, carryInVacancyLabel, carryInIsOrdered = false, carryInAssignedSubstituteName, carryInIsPast = false, selectedActivityId, onCarryInDoubleClick, onPassDragStart, onPassDragOver, onPassDrop }: {
   shift: Shift | null;
   activities: ScheduleActivity[];
   activityFills: Record<string, ActivityFill>;
   availability: SubAvailability | null;
+  carryInAvailability?: SubAvailability | null;
   bookedAssignment?: { start: string; end: string; name: string };
   absenceLabel?: string;
   absenceInterval?: AbsenceInterval;
@@ -1732,11 +1745,12 @@ function ActivityTimelineCell({ shift, activities, activityFills, availability, 
       width: overlap ? `calc(${width}% + ${overlap}px)` : `${width}%`,
     };
   };
-  const availabilityStart = availability ? `${String(availability.startH).padStart(2, '0')}:${String(availability.startM).padStart(2, '0')}` : '';
-  const availabilityEnd = availability ? `${String(availability.endH).padStart(2, '0')}:${String(availability.endM).padStart(2, '0')}` : '';
+  const { start: availabilityStart, end: availabilityEnd } = availability ? availabilityInterval(availability) : { start: '', end: '' };
+  const carryAvailabilityEnd = carryInAvailability ? availabilityInterval(carryInAvailability).end : '';
   const totalTime = shift ? `${shift.start}–${shift.end}`
     : bookedAssignment ? `${bookedAssignment.start}–${bookedAssignment.end}`
-      : availability ? fmtAvailTime(availability) : '';
+      : availability ? fmtAvailTime(availability)
+        : carryInAvailability ? `00:00–${carryAvailabilityEnd} · fortsättning` : '';
   const statusCaption = statusLabel ?? absenceLabel ?? vacancyLabel;
   const partialAbsence = careMode && Boolean(absenceLabel && shift && absenceInterval
     && (absenceInterval.start !== shift.start || absenceInterval.end !== shift.end));
@@ -1835,14 +1849,23 @@ function ActivityTimelineCell({ shift, activities, activityFills, availability, 
       </div>}
       {!shift && !bookedAssignment && <div className="schema-activity-row" aria-hidden="true" />}
       </div>
-      {availability && !shift && !bookedAssignment && <span
-          className="schema-activity-availability-window"
-          style={segmentStyle(availabilityStart, availabilityEnd)}
-          title={fmtAvailTime(availability)}
-        />}
+      {availability && !shift && !bookedAssignment && rangeSegments(availabilityStart, availabilityEnd, 'start').map((segment, index) => <span
+        key={`availability-${index}`}
+        className={`schema-activity-availability-window${timeToMinutes(availabilityEnd) <= timeToMinutes(availabilityStart) ? ' schema-availability-start' : ''}`}
+        style={segmentStyle(segment.start, segment.end, false, segment.end === '24:00')}
+        title={`Tillgänglig ${fmtAvailTime(availability)}`}
+      />)}
+      {carryInAvailability && !shift && !bookedAssignment && rangeSegments(availabilityInterval(carryInAvailability).start, carryAvailabilityEnd, 'carry').map((segment, index) => <span
+        key={`availability-carry-${index}`}
+        className="schema-activity-availability-window schema-availability-carry"
+        style={segmentStyle(segment.start, segment.end, true)}
+        title={`Tillgänglig till ${carryAvailabilityEnd} · fortsättning från föregående dag`}
+      />)}
       <div className={`schema-activity-captions${hospitalMode ? ' schema-activity-captions-hospital' : ''}`}>
         {totalTime && <span className="schema-activity-time-line"><span className="schema-activity-total-time">{totalTime}</span>{resourceNeedSource && <span className="schema-activity-resource-need-caption" aria-hidden="true" title={`${needTypeLabel} resursbehov`}><i className="fa-solid fa-user-clock" /></span>}</span>}
         {carryInShift?.type === 'night' && <span className="schema-activity-carry-time">22:00–{carryInShift.end} · fortsättning</span>}
+        {availability && shift && <span className="schema-activity-extra-availability-caption">Tillgänglig {fmtAvailTime(availability)}</span>}
+        {carryInAvailability && (availability || shift) && <span className="schema-activity-extra-availability-caption">Tillgänglig 00:00–{carryAvailabilityEnd} · fortsättning</span>}
         {assignedSubstituteName && !resourceNeedSource && <span className="schema-activity-assignment-caption">Tillsatt med {assignedSubstituteName}</span>}
         {resourceNeedSource
           ? <span className={`schema-activity-resource-status-caption${resourceStatusText === 'Tillsatt' ? ' schema-activity-resource-status-filled' : ''}`} title={`${resourceStatusCaption}${resourceNeedHandler ? ` · Hanteras av ${resourceNeedHandler}` : ''}`}>{resourceStatusCaption}</span>
@@ -2568,6 +2591,10 @@ function SubstitutePanel({
                         const avail    = !hasBooking && !absenceReason
                           ? getSubAvailability(sub.id, col.date, availabilityOverrides, absences)
                           : null;
+                        const previousAvailability = !hasBooking && !absenceReason
+                          ? getSubAvailability(sub.id, addDays(col.date, -1), availabilityOverrides, absences)
+                          : null;
+                        const carryInAvailability = carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
                         const blockedIntervals = preschoolMode ? getCandidateBlockedIntervals(sub.id, col.date, bookedShifts) : [];
                         if (preschoolMode && Object.prototype.hasOwnProperty.call(availabilityOverrides, availabilityKey) && availabilityOverrides[availabilityKey] === null && !hasBooking && !absenceReason) {
                           blockedIntervals.push({ startMinute: 0, endMinute: 1440, reason: 'Ej tillgänglig tid' });
@@ -2634,14 +2661,23 @@ function SubstitutePanel({
                             width: overlap ? `calc(${width}% + ${overlap}px)` : `${width}%`,
                           };
                         };
-                        const hospitalAvailabilityBars = (availability: SubAvailability) => {
+                        const hospitalAvailabilityBars = (availability: SubAvailability, portion: 'start' | 'carry' = 'start') => {
                           const startMinute = availability.startH * 60 + availability.startM;
                           const endMinute = availability.endH * 60 + availability.endM;
                           const crossesMidnight = endMinute <= startMinute;
-                          return crossesMidnight ? <>
-                            <span className="schema-activity-availability-window schema-sub-candidate-availability-start" style={hospitalRangeStyle(startMinute, 1440, false, true)} title={`${fmtAvailTime(availability)} · Dra till ett pass`} {...availabilityDragProps} />
-                            <span className="schema-activity-availability-window schema-sub-candidate-availability-carry" style={hospitalRangeStyle(0, endMinute, true, false)} title={`${fmtAvailTime(availability)} · Dra till ett pass`} {...availabilityDragProps} />
-                          </> : <span className="schema-activity-availability-window" style={hospitalRangeStyle(startMinute, endMinute)} title={`${fmtAvailTime(availability)} · Dra till ett pass`} {...availabilityDragProps} />;
+                          if (portion === 'carry') return crossesMidnight ? <span
+                            className="schema-activity-availability-window schema-sub-candidate-availability-carry"
+                            style={hospitalRangeStyle(0, endMinute, true)}
+                            title={`${fmtAvailTime(availability)} · fortsättning från föregående dag`}
+                            draggable={!bookedCarryIsPast && canDragAvailability}
+                            onDragStart={event => onDragStartAvailability(event, sub.id, previousDateStr)}
+                          /> : null;
+                          return crossesMidnight ? <span
+                            className="schema-activity-availability-window schema-sub-candidate-availability-start"
+                            style={hospitalRangeStyle(startMinute, 1440, false, true)}
+                            title={`${fmtAvailTime(availability)} · fortsätter nästa dag`}
+                            {...availabilityDragProps}
+                          /> : <span className="schema-activity-availability-window" style={hospitalRangeStyle(startMinute, endMinute)} title={`${fmtAvailTime(availability)} · Dra till ett pass`} {...availabilityDragProps} />;
                         };
                         const hospitalBookingBars = (booking: SubBookedShift, portion: 'start' | 'carry') => {
                           const bookingStart = timeMinutes(booking.start);
@@ -2707,8 +2743,8 @@ function SubstitutePanel({
                           ].filter(Boolean).join(' ')}>
                             {preschoolMode && viewType !== 'year-columns' && !hasBooking && !absenceReason && <>
                               <DayCellBand start="00:00" end="24:00" tone="unavailable" />
-                              {avail && <DayCellBand start={`${String(avail.startH).padStart(2, '0')}:${String(avail.startM).padStart(2, '0')}`}
-                                end={`${String(avail.endH).padStart(2, '0')}:${String(avail.endM).padStart(2, '0')}`} tone="available" />}
+                              {avail && <DayCellBand {...availabilityInterval(avail)} tone="available" portion="start" />}
+                              {carryInAvailability && <DayCellBand {...availabilityInterval(carryInAvailability)} tone="available" portion="carry" />}
                               {blockedIntervals.map((interval, index) => <DayCellBand key={`blocked-${index}`}
                                 start={formatBlockedMinute(interval.startMinute)} end={formatBlockedMinute(interval.endMinute)} tone="unavailable" />)}
                             </>}
@@ -2730,7 +2766,8 @@ function SubstitutePanel({
                                     {!absenceReason && booked && hospitalBookingBars(booked, 'start')}
                                     {!absenceReason && bookedCarry && hospitalBookingBars(bookedCarry, 'carry')}
                                     {!hasBooking && !absenceReason && avail && hospitalAvailabilityBars(avail)}
-                                    {!hasBooking && !absenceReason && !avail && <span
+                                    {!hasBooking && !absenceReason && carryInAvailability && hospitalAvailabilityBars(carryInAvailability, 'carry')}
+                                    {!hasBooking && !absenceReason && !avail && !carryInAvailability && <span
                                       className="schema-activity-availability-window schema-sub-candidate-unavailable-window"
                                       style={{ left: '0%', width: '100%' }}
                                       title="Ej tillgänglig hela dagen"
@@ -2749,6 +2786,7 @@ function SubstitutePanel({
                                 <div className="schema-activity-captions schema-activity-captions-hospital">
                                   {hasBooking && <span className="schema-activity-time-line"><span className="schema-activity-total-time">{bookedTimeLabel}</span></span>}
                                   {!hasBooking && !absenceReason && avail && <span className="schema-activity-time-line"><span className="schema-activity-total-time">{fmtAvailTime(avail)}</span></span>}
+                                  {!hasBooking && !absenceReason && !avail && carryInAvailability && <span className="schema-activity-time-line"><span className="schema-activity-total-time">00:00–{availabilityInterval(carryInAvailability).end} · fortsättning</span></span>}
                                   {absenceReason && <span className="schema-activity-absence-caption">{absenceReason}</span>}
                                 </div>
                               </div>
@@ -4614,7 +4652,11 @@ export const Schema = ({
   const [subPanelState,   setSubPanelState]   = useState<SubPanelState | null>(null);
   const [subPanelOpen,    setSubPanelOpen]    = useState(false);
   const [passToReveal, setPassToReveal] = useState<{ personId: string; dateStr: string } | null>(null);
-  const [substituteAvailabilityOverrides, setSubstituteAvailabilityOverrides] = useState<SubstituteAvailabilityOverrides>({});
+  const [substituteAvailabilityOverrides, setSubstituteAvailabilityOverrides] = useState<SubstituteAvailabilityOverrides>(() =>
+    CARE_PARTIAL_ABSENCE_EXAMPLE ? {
+      [substituteAvailabilityKey(internalCandidateId(CARE_PARTIAL_ABSENCE_EXAMPLE.personId), CARE_PARTIAL_ABSENCE_EXAMPLE.dateStr)]:
+        CARE_SAME_DAY_AVAILABILITY_EXAMPLE,
+    } : {});
   const [substituteAbsences, setSubstituteAbsences] = useState<SubstituteAbsences>({});
   const [substituteDetailState, setSubstituteDetailState] = useState<SubstituteDetailState | null>(null);
   const [compensationPreferences, setCompensationPreferences] = useState<Record<string, CompensationPreference>>(() => {
@@ -8739,19 +8781,24 @@ export const Schema = ({
       && !activeResourceOrderIds.has(`resource-order-${need.id}`))).length
       : visibleResourceNeeds.filter(need => need.status !== 'Borttaget' && !activeResourceOrderIds.has(`resource-order-${need.id}`)).length);
 
+  const passDetailAvailability = careOrganisation && detailState
+    && substituteAvailabilityOverrides[substituteAvailabilityKey(internalCandidateId(detailState.empId), detailState.dateStr)]
+    ? getSubAvailability(internalCandidateId(detailState.empId), parseDate(detailState.dateStr), effectiveAvailabilityOverrides, substituteAbsences)
+    : null;
   const passDetailTimeline = detailState && passDetailSchedule ? <div className="schema-pass-detail-schedule" aria-label={`Pass och aktiviteter ${fmtDay(parseDate(detailState.dateStr))}`}>
     <div className="schema-pass-detail-schedule-heading"><strong>Pass och aktiviteter</strong><span>{detailState.shift.start}–{detailState.shift.end}</span>
       <small>Högerklicka på passet eller en aktivitet för åtgärder</small></div>
     <div className={`schema-pass-detail-chart${detailState.color !== 'past' && detailState.dateStr >= TODAY_STR ? ' schema-ctx-cell' : ''}`}
       data-person-id={detailState.empId} data-date-str={detailState.dateStr} data-ctx-type={passDetailContextType}
       data-activities={JSON.stringify(passDetailSchedule.activities)}>
+      {passDetailAvailability && <DayCellBand {...availabilityInterval(passDetailAvailability)} tone="available" portion="start" />}
       {careOrganisation && isPartialAbsence(detailState.empId, detailState.dateStr)
         && getAbsenceInterval(detailState.empId, detailState.dateStr)
         && <DayCellBand start={getAbsenceInterval(detailState.empId, detailState.dateStr)!.start}
           end={getAbsenceInterval(detailState.empId, detailState.dateStr)!.end} tone="absence" portion="start" />}
       <div className="schema-pass-detail-time-axis" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
       <ActivityTimelineCell shift={detailState.shift} activities={passDetailSchedule.activities} activityFills={activityFills}
-        availability={null} absenceLabel={passDetailSchedule.absenceLabel}
+        availability={passDetailAvailability} absenceLabel={passDetailSchedule.absenceLabel}
         absenceInterval={getAbsenceInterval(detailState.empId, detailState.dateStr)}
         statusLabel={passDetailNoReplacement || passDetailResourceNeed || passDetailOrder ? passDetailStatusLabel : undefined}
         assignedSubstituteName={passDetailAssignedPerson?.name}
@@ -8822,7 +8869,12 @@ export const Schema = ({
           const color = shift ? getColorScheme(personDetailEmployee.id, dateStr, fills, vacancyKeys) : 'normal';
           const fill = fills.find(item => item.personId === personDetailEmployee.id && item.dateStr === dateStr);
           const candidateId = internalCandidateId(personDetailEmployee.id);
-          const selfAvailability = !shift ? getSubAvailability(candidateId, column.date, effectiveAvailabilityOverrides, substituteAbsences) : null;
+          const selfAvailability = (!shift || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, dateStr)]))
+            ? getSubAvailability(candidateId, column.date, effectiveAvailabilityOverrides, substituteAbsences) : null;
+          const previousAvailability = (!getScheduleShift(personDetailEmployee.id, previousDate, 'alla')
+            || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, previousDateStr)]))
+            ? getSubAvailability(candidateId, previousDate, effectiveAvailabilityOverrides, substituteAbsences) : null;
+          const carryInAvailability = carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
           const assignedPass = fills.find(item => item.substituteId === candidateId && item.dateStr === dateStr);
           const assignedActivity = Object.values(activityFills).find(item => item.substituteId === candidateId && item.dateStr === dateStr);
           const bookedAssignment = assignedActivity
@@ -8863,18 +8915,17 @@ export const Schema = ({
                 event.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: bounds.left + 20, clientY: bounds.bottom }));
               }
             }}>
+            {selfAvailability && !bookedAssignment && <DayCellBand {...availabilityInterval(selfAvailability)} tone="available" portion="start" />}
+            {carryInAvailability && !bookedAssignment && <DayCellBand {...availabilityInterval(carryInAvailability)} tone="available" portion="carry" />}
             {partialAbsence && <DayCellBand start={getAbsenceInterval(personDetailEmployee.id, dateStr)!.start}
               end={getAbsenceInterval(personDetailEmployee.id, dateStr)!.end} tone="absence" portion="start" />}
             {nightCarryColor === 'absence' && getAbsenceInterval(personDetailEmployee.id, previousDateStr)
               && <DayCellBand start={getAbsenceInterval(personDetailEmployee.id, previousDateStr)!.start}
                 end={getAbsenceInterval(personDetailEmployee.id, previousDateStr)!.end} tone="absence" portion="carry" />}
-            {selfAvailability && !shift && !bookedAssignment && <DayCellBand
-              start={`${String(selfAvailability.startH).padStart(2, '0')}:${String(selfAvailability.startM).padStart(2, '0')}`}
-              end={`${String(selfAvailability.endH).padStart(2, '0')}:${String(selfAvailability.endM).padStart(2, '0')}`} tone="available" />}
             <MessageIndicator hasMessages={hasMessages} unread={unread} className="schema-new-message-indicator-cell" />
             {ctxType && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för ${personDetailEmployee.name}, ${dateStr}`} />}
             <ActivityTimelineCell shift={shift} activities={visibleActivities} activityFills={activityFills}
-                  availability={selfAvailability} bookedAssignment={bookedAssignment}
+                  availability={selfAvailability} carryInAvailability={carryInAvailability} bookedAssignment={bookedAssignment}
                   absenceLabel={getAbsenceCaption(personDetailEmployee.id, dateStr)}
                   absenceInterval={getAbsenceInterval(personDetailEmployee.id, dateStr)}
                   vacancyLabel={need ? undefined : isVacant ? 'Resursbehov' : undefined} statusLabel={status}
@@ -9412,9 +9463,13 @@ export const Schema = ({
 
                           if (hasActivityTimeline) {
                             const candidateId = internalCandidateId(emp.id);
-                            const selfAvailability = !shift
+                            const selfAvailability = (!shift || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, ds)]))
                               ? getSubAvailability(candidateId, col.date, effectiveAvailabilityOverrides, substituteAbsences)
                               : null;
+                            const previousAvailability = (!getScheduleShift(emp.id, previousDate, 'alla')
+                              || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, previousDateStr)]))
+                              ? getSubAvailability(candidateId, previousDate, effectiveAvailabilityOverrides, substituteAbsences) : null;
+                            const carryInAvailability = carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
                             const assignedPass = fills.find(fill => fill.substituteId === candidateId && fill.dateStr === ds);
                             const assignedActivity = Object.values(activityFills).find(fill => fill.substituteId === candidateId && fill.dateStr === ds);
                             const bookedAssignment = assignedActivity
@@ -9455,14 +9510,13 @@ export const Schema = ({
                                 aria-selected={selectedScheduleCellKeySet.has(`${emp.id}|${ds}`)}
                                 onDoubleClick={shift ? () => handleOpenDetail(emp.id, emp.name, emp.role, ds, shift, color) : undefined}
                               >
+                                {selfAvailability && !bookedAssignment && <DayCellBand {...availabilityInterval(selfAvailability)} tone="available" portion="start" />}
+                                {carryInAvailability && !bookedAssignment && <DayCellBand {...availabilityInterval(carryInAvailability)} tone="available" portion="carry" />}
                                 {partialAbsence && absenceInterval && <DayCellBand start={absenceInterval.start} end={absenceInterval.end}
                                   tone="absence" portion="start" />}
                                 {nightCarryColor === 'absence' && getAbsenceInterval(emp.id, previousDateStr)
                                   && <DayCellBand start={getAbsenceInterval(emp.id, previousDateStr)!.start}
                                     end={getAbsenceInterval(emp.id, previousDateStr)!.end} tone="absence" portion="carry" />}
-                                {selfAvailability && !shift && !bookedAssignment && <DayCellBand
-                                  start={`${String(selfAvailability.startH).padStart(2, '0')}:${String(selfAvailability.startM).padStart(2, '0')}`}
-                                  end={`${String(selfAvailability.endH).padStart(2, '0')}:${String(selfAvailability.endM).padStart(2, '0')}`} tone="available" />}
                                 <MessageIndicator hasMessages={hasPassMessage} unread={hasUnreadPassMessage} className="schema-new-message-indicator-cell" />
                                 {ctxType && <ContextKebabButton className="schema-context-kebab-cell" targetSelector=".schema-ctx-cell" label={`Fler åtgärder för ${emp.name}, ${ds}`} />}
                                 <ActivityTimelineCell
@@ -9470,6 +9524,7 @@ export const Schema = ({
                                   activities={activities}
                                   activityFills={activityFills}
                                   availability={selfAvailability}
+                                  carryInAvailability={carryInAvailability}
                                   bookedAssignment={bookedAssignment}
                                   absenceLabel={absenceCaption}
                                   absenceInterval={absenceInterval}
