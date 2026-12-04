@@ -13637,7 +13637,7 @@ input.schema-sub-checkbox:checked::after {
 .schema-page-hospital .schema-sub-panel-care td.schema-sub-booked-cell:not(.schema-sub-booking-selected):not(.schema-sub-booking-related) {
   background: transparent !important;
 }
-.schema-page-hospital .schema-sub-panel-care .schema-sub-candidate-timeline .schema-activity-availability-window {
+.schema-page-hospital .schema-sub-panel-care .schema-sub-candidate-timeline .schema-activity-availability-window:not(.schema-sub-candidate-unavailable-window) {
   background: transparent;
 }
 .schema-page-hospital .schema-sub-panel-care .schema-sub-candidate-booking-bar { background: #6540b2; }

@@ -1448,7 +1448,12 @@ function timeMinutes(value: string): number {
   const [hours, minutes] = value.split(':').map(Number);
   return hours * 60 + minutes;
 }
-function getCandidateBlockedIntervals(subId: string, date: Date, bookings: SubBookedShift[] = []): CandidateBlockedInterval[] {
+function getCandidateBlockedIntervals(
+  subId: string,
+  date: Date,
+  bookings: SubBookedShift[] = [],
+  availabilityOverrides: SubstituteAvailabilityOverrides = {},
+): CandidateBlockedInterval[] {
   const dayNumber = (value: Date) => Math.floor(Date.UTC(value.getFullYear(), value.getMonth(), value.getDate()) / 86400000);
   const targetDay = dayNumber(date);
   const targetStart = targetDay * 1440;
@@ -1463,7 +1468,11 @@ function getCandidateBlockedIntervals(subId: string, date: Date, bookings: SubBo
     .filter(interval => interval.endMinute > interval.startMinute);
 
   const dateStr = toDateStr(date);
-  if (CARE_PERSON_BY_ID.get(subId)?.poolKind && !bookings.some(booking => booking.dateStr === dateStr) && !getCareDemoBooking(subId, date)) {
+  if (CARE_PERSON_BY_ID.get(subId)?.poolKind
+    && !bookings.some(booking => booking.dateStr === dateStr)
+    && !getCareDemoBooking(subId, date)
+    && !getSubAvailability(subId, date, availabilityOverrides)
+    && !carriesAvailabilityToNextDay(getSubAvailability(subId, addDays(date, -1), availabilityOverrides))) {
     if (careSeedHash(`${subId}|unavailable|${dateStr}`) % 1000 < 38) {
       const windows = [[7, 11], [10, 14], [14, 18], [18, 22]];
       const [startHour, endHour] = windows[careSeedHash(`${subId}|unavailable-window|${dateStr}`) % windows.length];
@@ -1485,13 +1494,19 @@ function getCandidateBlockedIntervals(subId: string, date: Date, bookings: SubBo
   });
   return intervals.sort((a, b) => a.startMinute - b.startMinute);
 }
-function candidateHasRestConflict(subId: string, date: Date, shift: Shift, bookings: SubBookedShift[] = []): boolean {
+function candidateHasRestConflict(
+  subId: string,
+  date: Date,
+  shift: Shift,
+  bookings: SubBookedShift[] = [],
+  availabilityOverrides: SubstituteAvailabilityOverrides = {},
+): boolean {
   const shiftStart = timeMinutes(shift.start);
   const rawEnd = timeMinutes(shift.end);
   const shiftEnd = rawEnd <= shiftStart ? rawEnd + 1440 : rawEnd;
   const intervals = [
-    ...getCandidateBlockedIntervals(subId, date, bookings),
-    ...(shiftEnd > 1440 ? getCandidateBlockedIntervals(subId, addDays(date, 1), bookings).map(interval => ({ ...interval, startMinute: interval.startMinute + 1440, endMinute: interval.endMinute + 1440 })) : []),
+    ...getCandidateBlockedIntervals(subId, date, bookings, availabilityOverrides),
+    ...(shiftEnd > 1440 ? getCandidateBlockedIntervals(subId, addDays(date, 1), bookings, availabilityOverrides).map(interval => ({ ...interval, startMinute: interval.startMinute + 1440, endMinute: interval.endMinute + 1440 })) : []),
   ];
   return intervals.some(interval => Math.max(shiftStart, interval.startMinute) < Math.min(shiftEnd, interval.endMinute));
 }
@@ -1542,7 +1557,7 @@ function getAvailableSubs(
     if (isSubstituteBooked(sub.id, toDateStr(date))) return false;
     if (CARE_PERSON_BY_ID.get(sub.id)?.poolKind) {
       const previousBooking = getCareDemoBooking(sub.id, addDays(date, -1));
-      if (candidateHasRestConflict(sub.id, date, shift, previousBooking ? [previousBooking] : [])) return false;
+      if (candidateHasRestConflict(sub.id, date, shift, previousBooking ? [previousBooking] : [], overrides)) return false;
     }
     const a=getSubAvailability(sub.id, date, overrides, absences);
     if (!a) return false;
@@ -2065,7 +2080,7 @@ function SubstitutePanel({
       const flags = getCandidateScreeningFlags(candidate.id);
       const bookings = bookingsByCandidate[candidate.id] ?? [];
       const booked = bookings.some(booking => booking.dateStr === state.dateStr || booking.dateStr === previousDateStr && timeMinutes(booking.end) <= timeMinutes(booking.start));
-      const restConflict = candidateHasRestConflict(candidate.id, date, state.shift, bookings);
+      const restConflict = candidateHasRestConflict(candidate.id, date, state.shift, bookings, availabilityOverrides);
       const criteria: CandidateMatchCriterion[] = [
         { label: 'Roll', achieved: roleMatches ? 30 : 0, possible: 30, detail: state.targetRole ? `${candidate.role} · sökt: ${state.targetRole}` : 'Ingen särskild roll krävs' },
         { label: 'Tillgänglig tid', achieved: Math.round(availabilityPercent * .35), possible: 35, detail: availability ? `${fmtAvailTime(availability)} · täcker ${availabilityPercent} % av passet` : 'Ingen tillgänglig tid registrerad' },
@@ -2109,7 +2124,7 @@ function SubstitutePanel({
       return true;
     };
     const conflictsWithBlockedTime = (sub: SubstituteCandidate, date: Date, shift: Shift) =>
-      candidateHasRestConflict(sub.id, date, shift, bookingsByCandidate[sub.id] ?? []);
+      candidateHasRestConflict(sub.id, date, shift, bookingsByCandidate[sub.id] ?? [], availabilityOverrides);
     let list: SubstituteCandidate[];
     if (matchMode) {
       list = candidates.filter(matchesFilters).sort((a, b) =>
@@ -2599,16 +2614,17 @@ function SubstitutePanel({
                         ].filter(Boolean).join(' · ');
                         const availabilityKey = substituteAvailabilityKey(sub.id, ds);
                         const absenceReason = absences[availabilityKey];
+                        const explicitlyUnavailable = Object.prototype.hasOwnProperty.call(availabilityOverrides, availabilityKey)
+                          && availabilityOverrides[availabilityKey] === null;
                         const avail    = !hasBooking && !absenceReason
                           ? getSubAvailability(sub.id, col.date, availabilityOverrides, absences)
                           : null;
-                        const previousAvailability = !hasBooking && !absenceReason
+                        const previousAvailability = !hasBooking && !absenceReason && !explicitlyUnavailable
+                          && !bookedShifts.some(booking => booking.dateStr === previousDateStr)
                           ? getSubAvailability(sub.id, addDays(col.date, -1), availabilityOverrides, absences)
                           : null;
                         const carryInAvailability = carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
-                        const blockedIntervals = preschoolMode ? getCandidateBlockedIntervals(sub.id, col.date, bookedShifts) : [];
-                        const explicitlyUnavailable = Object.prototype.hasOwnProperty.call(availabilityOverrides, availabilityKey)
-                          && availabilityOverrides[availabilityKey] === null;
+                        const blockedIntervals = preschoolMode ? getCandidateBlockedIntervals(sub.id, col.date, bookedShifts, availabilityOverrides) : [];
                         if (preschoolMode && !careMode && explicitlyUnavailable && !hasBooking && !absenceReason) {
                           blockedIntervals.push({ startMinute: 0, endMinute: 1440, reason: 'Ej tillgänglig tid' });
                         }
@@ -5942,7 +5958,7 @@ export const Schema = ({
           return bounds.start < existing.end + 11 * 60 && existing.start < bounds.end + 11 * 60;
         });
         if (!getAvailableSubs(target.shift, parseDate(target.dateStr), 0, effectiveAvailabilityOverrides, substituteAbsences, [candidate]).length
-          || conflicts || candidateHasRestConflict(candidate.id, parseDate(target.dateStr), target.shift, bookings)) return false;
+          || conflicts || candidateHasRestConflict(candidate.id, parseDate(target.dateStr), target.shift, bookings, effectiveAvailabilityOverrides)) return false;
         bookings.push({ dateStr: target.dateStr, start: target.shift.start, end: target.shift.end, personId: target.personId });
       }
       return true;
@@ -6200,12 +6216,12 @@ export const Schema = ({
   const substituteDetailKey = substituteDetailState
     ? substituteAvailabilityKey(substituteDetailState.substituteId, substituteDetailState.dateStr)
     : '';
-  const substituteDetailAvailability = substituteDetailState
-    ? getSubAvailability(substituteDetailState.substituteId, parseDate(substituteDetailState.dateStr), effectiveAvailabilityOverrides, substituteAbsences)
-    : null;
   const substituteDetailBooking = substituteDetailState
     ? (candidateBookings[substituteDetailState.substituteId] ?? []).find(booking => booking.dateStr === substituteDetailState.dateStr)
     : undefined;
+  const substituteDetailAvailability = substituteDetailState && !substituteDetailBooking
+    ? getSubAvailability(substituteDetailState.substituteId, parseDate(substituteDetailState.dateStr), effectiveAvailabilityOverrides, substituteAbsences)
+    : null;
   const substituteDetailAbsence = substituteDetailKey ? substituteAbsences[substituteDetailKey] : undefined;
   const substituteDetailStatusLabel = substituteDetailAbsence
     ?? (substituteDetailBooking
@@ -8707,7 +8723,7 @@ export const Schema = ({
         if (!availabilityCandidate) return;
         const available = getSubAvailability(availabilityCandidate.id, parseDate(dateStr), effectiveAvailabilityOverrides, substituteAbsences);
         const bookings = candidateBookings[availabilityCandidate.id] ?? [];
-        if (!available || subAvailPct(available, shift) === 0 || candidateHasRestConflict(availabilityCandidate.id, parseDate(dateStr), shift, bookings)) return;
+        if (!available || subAvailPct(available, shift) === 0 || candidateHasRestConflict(availabilityCandidate.id, parseDate(dateStr), shift, bookings, effectiveAvailabilityOverrides)) return;
         if (bookings.some(booking => booking.dateStr === dateStr)) return;
       } catch { return; }
     }
