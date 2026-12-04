@@ -79,3 +79,8 @@
 .schema-pass-series-items > div:last-child { border-bottom: 0; }
 .schema-pass-series-items small { color: #73667e; font-size: 11px; }
 .schema-pass-series-message { color: #714c14; font-size: 12px; }
+.care-staffing-series-members { display: grid; gap: 5px; }
+.care-staffing-series-members button { padding: 6px 8px; border: 1px solid #ded6f5; background: #fff; color: #46366e; text-align: left; cursor: pointer; }
+.care-staffing-series-members button.active { background: #eee8ff; border-color: #7855c6; font-weight: 600; }
+.care-staffing-order-message { display: grid; gap: 8px; font-size: 12px; color: #5b5369; }
+.care-staffing-order-message textarea { width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #d5cbe6; border-radius: 4px; resize: vertical; font: inherit; color: #27212f; }

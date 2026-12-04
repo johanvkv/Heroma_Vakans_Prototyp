@@ -57,12 +57,12 @@ const settingsByRole: Record<RoleKey, RoleSettingsConfig> = {
   },
   bestallare: {
     title: 'Beställarinställningar',
-    intro: 'Styr hur frånvaro blir vakanser och hur dina beställningar skickas.',
+    intro: 'Styr hur frånvaro blir resursbehov och hur dina beställningar skickas.',
     groups: [
-      { title: 'Vakanser', description: 'Bestäm när frånvaro och extrapass ska föreslås som vakanser.', items: [
-        toggle('suggestAbsence', 'Föreslå vakans vid registrerad frånvaro', 'Förslaget läggs i vakanslistan för granskning.'),
-        toggle('includeExtraPass', 'Visa extrapass som vakanser', 'Ta med manuellt skapade extrapass i listan.'),
-        toggle('defaultUrgent', 'Markera frånvaro samma dag som akut', 'Gör vakanser med start idag lättare att hitta.'),
+      { title: 'Resursbehov', description: 'Bestäm när frånvaro och extrapass ska föreslås som resursbehov.', items: [
+        toggle('suggestAbsence', 'Föreslå resursbehov vid registrerad frånvaro', 'Förslaget läggs i resursbehovslistan för granskning.'),
+        toggle('includeExtraPass', 'Visa extrapass som resursbehov', 'Ta med manuellt skapade extrapass i listan.'),
+        toggle('defaultUrgent', 'Markera frånvaro samma dag som akut', 'Gör resursbehov med start idag lättare att hitta.'),
       ] },
       { title: 'Beställningar', description: 'Styr hur beställningar skickas och följs upp.', items: [
         toggle('sendAvailableSubs', 'Skicka först till tillgängliga vikarier', 'Prioritera kandidater med registrerad tillgänglighet.'),
@@ -74,9 +74,9 @@ const settingsByRole: Record<RoleKey, RoleSettingsConfig> = {
           { value: 'lowest', label: 'Lägsta kostnad först' }, { value: 'balanced', label: 'Balanserad matchning' }, { value: 'continuity', label: 'Kontinuitet först' },
         ]),
       ] },
-      { title: 'Eskalering och svarstider', description: 'Välj när en obesvarad vakans ska skickas vidare.', items: [
+      { title: 'Eskalering och svarstider', description: 'Välj när ett obesvarat resursbehov ska skickas vidare.', items: [
         numberSetting('requestResponseMinutes', 'Vänta på svar', 'Tid innan obesvarad förfrågan eskaleras.', 30, 5, 240, 'min'),
-        toggle('escalateUnfilled', 'Skicka obesatta vakanser vidare till bemanning', 'Eskalera när ingen kandidat tackat ja inom svarstiden.'),
+        toggle('escalateUnfilled', 'Skicka obesatta resursbehov vidare till bemanning', 'Eskalera när ingen kandidat tackat ja inom svarstiden.'),
         toggle('notifyNoCandidates', 'Meddela när ingen kandidat matchar', 'Visa en tydlig avisering om urvalet saknar matchningar.'),
       ] },
     ],
@@ -90,7 +90,7 @@ const settingsByRole: Record<RoleKey, RoleSettingsConfig> = {
         toggle('rankContinuity', 'Prioritera kontinuitet på enheten', 'Kandidater som arbetat på enheten senaste halvåret rankas högre.'),
         toggle('rankAvailability', 'Prioritera bekräftad tillgänglighet', 'Bekräftad tillgänglighet rankas högre än okänd tillgänglighet.'),
       ] },
-      { title: 'Handläggning', description: 'Välj hur pågående vakanser och aviseringar ska hanteras.', items: [
+      { title: 'Handläggning', description: 'Välj hur pågående resursbehov och aviseringar ska hanteras.', items: [
         toggle('notifyNoCandidates', 'Meddela när ingen vikarie matchar', 'Visa varning när urvalet inte ger någon lämplig kandidat.'),
         toggle('holdUnanswered', 'Behåll obesvarade beställningar öppna', 'Låt beställningen ligga kvar tills den stängs eller eskaleras.'),
         numberSetting('candidateBatchSize', 'Kandidater per förfrågningsomgång', 'Antal kandidater som kontaktas samtidigt.', 3, 1, 20, 'st'),
@@ -111,12 +111,12 @@ const settingsByRole: Record<RoleKey, RoleSettingsConfig> = {
     title: 'Systeminställningar för vikariehantering',
     intro: 'Styr gemensamma regler, behörigheter och automatisering för sjukhusenheten.',
     groups: [
-      { title: 'Vakanser', description: 'Styr vilka typer av vakanser som kan skapas och följas upp.', items: [
-        toggle('includeExtraPass', 'Tillåt manuellt skapade extrapass', 'Extrapass kan läggas till som vakanser.'),
-        toggle('notifyNoCandidates', 'Visa varning när ingen vikarie matchar', 'Gör omatchade vakanser synliga för bemanning.'),
+      { title: 'Resursbehov', description: 'Styr vilka typer av resursbehov som kan skapas och följas upp.', items: [
+        toggle('includeExtraPass', 'Tillåt manuellt skapade extrapass', 'Extrapass kan läggas till som resursbehov.'),
+        toggle('notifyNoCandidates', 'Visa varning när ingen vikarie matchar', 'Gör omatchade resursbehov synliga för bemanning.'),
       ] },
       { title: 'Behörighet och avisering', description: 'Styr åtkomst och viktiga statusmeddelanden.', items: [
-        toggle('allowOrdering', 'Låt beställare skicka vakanser till central bemanning', 'Beställare kan lämna över vakanser.'),
+        toggle('allowOrdering', 'Låt beställare skicka resursbehov till central bemanning', 'Beställare kan lämna över resursbehov.'),
         toggle('notifyOrderUpdates', 'Skicka avisering vid statusändring', 'Avisera berörda användare när status ändras.'),
         toggle('allowRequesterDirectAssignment', 'Låt beställare tillsätta kostnadsfria kandidater direkt', 'Beställare kan använda automatiska kostnadsfria matchningar.'),
       ] },
@@ -211,7 +211,7 @@ export function VikariehanteringSettings() {
           <span><strong>{mode.label}</strong><small>{mode.help}</small></span>
         </label>)}</div>
         <div className="vh-automation-rules">
-          <label><input type="checkbox" checked={automation.autoCreateNeeds} onChange={event => automation.setAutoCreateNeeds(event.target.checked)} /><span><strong>Skapa vakanser automatiskt</strong><small>Lägg frånvaropass i vakanslistan.</small></span></label>
+          <label><input type="checkbox" checked={automation.autoCreateNeeds} onChange={event => automation.setAutoCreateNeeds(event.target.checked)} /><span><strong>Skapa resursbehov automatiskt</strong><small>Lägg frånvaropass i resursbehovslistan.</small></span></label>
           <label><input type="checkbox" checked={automation.autoAssignFreeSubstitutes} onChange={event => automation.setAutoAssignFreeSubstitutes(event.target.checked)} /><span><strong>Tillsätt kostnadsfria matchningar</strong><small>Välj tillgänglig vikarie utan manuell åtgärd.</small></span></label>
           <label><input type="checkbox" checked={automation.askBeforePaidSubstitutes} onChange={event => automation.setAskBeforePaidSubstitutes(event.target.checked)} /><span><strong>Begär godkännande för kostnad</strong><small>Visa bekräftelse innan kostnadskrävande vikarie tillsätts.</small></span></label>
         </div>

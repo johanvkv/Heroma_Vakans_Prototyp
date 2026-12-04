@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 type ActivityType = 'message' | 'status' | 'assignment' | 'system';
 type FilterType = 'all' | ActivityType;
@@ -83,6 +83,7 @@ export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
   onPostMessage,
   composerRef,
 }) => {
+  const overlayRef = useRef<HTMLDivElement>(null);
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [message, setMessage] = useState('');
   const [isPersonal, setIsPersonal] = useState(false);
@@ -102,6 +103,22 @@ export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
     setExpandedResponseIds([]);
     setSelectedResponseIds({});
   }, [contextKey, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const visiblePopup = [...document.querySelectorAll<HTMLElement>('.dx-popup-wrapper')]
+        .some(popup => popup.getClientRects().length > 0 && getComputedStyle(popup).visibility !== 'hidden');
+      if (visiblePopup) return;
+      const overlays = [...document.querySelectorAll('.case-activity-overlay')];
+      if (overlays[overlays.length - 1] !== overlayRef.current) return;
+      event.preventDefault();
+      onClose();
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [isOpen, onClose]);
 
   const visibleActivities = useMemo(
     () => [...(includeDefaultActivities ? defaultActivities : []), ...activities, ...postedActivities]
@@ -130,7 +147,7 @@ export const CaseActivityModal: React.FC<CaseActivityModalProps> = ({
   };
 
   return (
-    <div className="case-activity-overlay" role="presentation" onMouseDown={event => event.target === event.currentTarget && onClose()}>
+    <div ref={overlayRef} className="case-activity-overlay" role="presentation" onMouseDown={event => event.target === event.currentTarget && onClose()}>
       <section className={`case-activity-modal${details ? ' case-activity-modal-details' : ''}`} role="dialog" aria-modal="true" aria-labelledby="case-activity-title" data-feedback-dialog-type={feedbackType}>
         <header className="case-activity-header">
           <div className="case-activity-heading-copy">

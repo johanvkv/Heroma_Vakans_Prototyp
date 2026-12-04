@@ -6,7 +6,7 @@ export const dialogNames: Record<string, string> = {
   'candidate-detail': 'Kandidatdetaljer',
   'resource-need-detail': 'Resursbehovsdetaljer',
   'order-detail': 'Beställningsdetaljer',
-  'care-staffing-detail': 'Vakans och beställning',
+  'care-staffing-detail': 'Resursbehov och beställning',
   'candidate-match': 'Kandidatmatchning',
   'confirm-assignment': 'Bekräfta tillsättning',
   'open-request': 'Skicka förfrågan',
@@ -24,13 +24,13 @@ export function feedbackContext(comment: FeedbackComment) {
   if (comment.viewKey.startsWith('dialog:')) {
     const type = comment.viewKey.slice(7);
     const title = comment.path.startsWith('/vikariehantering/') && type === 'resource-need-detail'
-      ? 'Vakansdetaljer' : dialogNames[type] ?? 'Dialog';
+      ? 'Resursbehovsdetaljer' : dialogNames[type] ?? 'Dialog';
     return { group: `dialog:${type}`, title, detail: 'Gäller alla dialoger av denna typ' };
   }
   const match = comment.viewKey.match(/^(schema|orders|resource-needs):([^:]+):(\d{4}-\d{2}-\d{2})$/);
   if (match) {
     const view = comment.path.startsWith('/vikariehantering/')
-      ? { schema: 'Schema', orders: 'Beställningsöversikt', 'resource-needs': 'Vakanser' }[match[1]]
+      ? { schema: 'Schema', orders: 'Beställningsöversikt', 'resource-needs': 'Resursbehov' }[match[1]]
       : { schema: 'Schema', orders: 'Bemanning', 'resource-needs': 'Resursbehov' }[match[1]];
     return { group: `${match[1]}:${match[2]}:${match[3]}`, title: view ?? 'Vy', detail: `${match[2]} · från ${match[3]}` };
   }

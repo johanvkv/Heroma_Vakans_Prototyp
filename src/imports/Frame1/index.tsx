@@ -554,7 +554,7 @@ function Desktop() {
               </div>
             </div>
             <div className="[word-break:break-word] flex flex-col font-['Source_Sans_Pro:Regular',sans-serif] justify-center leading-[0] not-italic relative shrink-0 text-[#333] text-[16px] whitespace-nowrap">
-              <p className="leading-[normal]">Visa bara vakanser</p>
+              <p className="leading-[normal]">Visa bara resursbehov</p>
             </div>
           </div>
         </div>

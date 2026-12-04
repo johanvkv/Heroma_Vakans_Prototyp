@@ -111,7 +111,7 @@ export const VikarieUrvalTest = () => {
             {simulatedPass && <div className="vikarie-simulation-context"><strong>Simulerar aktuellt pass</strong><span>{simulatedPass.dateStr} · {simulatedPass.shift.start}–{simulatedPass.shift.end} · {simulatedPass.employeeName} · {simulatedPass.workplace}</span>{simulatedPass.passInfo && <span>Passinformation: {simulatedPass.passInfo}</span>}</div>}
           </div>
           <div className="vikarie-test-date">
-            <label htmlFor="shift-date">Datum för vakans</label>
+            <label htmlFor="shift-date">Datum för resursbehov</label>
             <input id="shift-date" type="date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} />
           </div>
         </div>
