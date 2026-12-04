@@ -321,7 +321,7 @@ interface ResourceNeedAction { id: ResourceNeedActionId; text: string; icon: str
 const TODAY_STR = toDateStr(new Date());
 
 type ContextTargetType = 'absence' | 'vacant' | 'normal';
-type ContextActionId = 'find-substitute' | 'find-activity-substitute' | 'make-vacancy' | 'primary' | 'order-resource' | 'show-details' | 'create-absence' | 'assign-direct' | 'mark-no-replacement' | 'clear-no-replacement' | 'select-absence-series';
+type ContextActionId = 'find-substitute' | 'find-activity-substitute' | 'make-vacancy' | 'primary' | 'order-resource' | 'show-details' | 'create-absence' | 'assign-direct' | 'mark-no-replacement' | 'clear-no-replacement' | 'select-absence-series' | 'comment-selection';
 type OrganisationActionId = 'open' | 'close' | 'settings';
 type SubstituteContextActionId = 'show-details' | 'edit-availability' | 'mark-unavailable' | 'restore-availability' | 'report-sick' | 'clear-sickness' | 'send-request' | 'assign-direct';
 interface SubstituteContextAction { id: SubstituteContextActionId; text: string; icon: string; beginGroup?: boolean; }
@@ -4862,6 +4862,7 @@ export const Schema = ({
 
   // ── Refs ──
   const ctxRef           = useRef<{ personId: string; dateStr: string; type: ContextTargetType; activity?: ScheduleActivity; fromPersonDetail?: boolean; fromPassDetail?: boolean } | null>(null);
+  const selectedPassContextKeysRef = useRef<string[] | null>(null);
   const mainWrapperRef   = useRef<HTMLDivElement>(null);
   const presenceScrollRef = useRef<HTMLDivElement>(null);
   const subScrollRef     = useRef<HTMLDivElement>(null);
@@ -5052,12 +5053,14 @@ export const Schema = ({
         const selectedPerson = e.target.closest<HTMLElement>('td.schema-person-context-cell');
         const selectedCellKey = selectedCell?.dataset.personId && selectedCell.dataset.dateStr
           ? `${selectedCell.dataset.personId}|${selectedCell.dataset.dateStr}` : '';
-        if ((selectedCellKey && selectedScheduleCellKeySet.has(selectedCellKey))
+        if ((selectedCellKey && selectedScheduleCellKeySet.has(selectedCellKey) && selectedSchedulePersonIds.length > 0)
           || (selectedPerson?.dataset.personId && selectedSchedulePersonIdSet.has(selectedPerson.dataset.personId))) {
           ctxRef.current = null;
+          selectedPassContextKeysRef.current = null;
           return;
         }
       }
+      selectedPassContextKeysRef.current = null;
       const el = (e.target as HTMLElement).closest('.schema-ctx-cell') as HTMLElement | null;
       if (el) {
         const selectedActivityElement = (e.target as HTMLElement).closest<HTMLElement>('[data-activity-id][data-activity-actionable="true"]');
@@ -5131,6 +5134,63 @@ export const Schema = ({
           || ((careCanManage || careCanStaff) && action.id === 'order-resource')
           || (careCanStaff && ['find-substitute', 'find-activity-substitute', 'assign-direct'].includes(action.id)));
         if (ctxRef.current.fromPassDetail) actions = actions.filter(action => action.id !== 'show-details');
+        if (careOrganisation && !ctxRef.current.fromPassDetail) {
+          const clickedKey = `${ctxRef.current.personId}|${ctxRef.current.dateStr}`;
+          const groupKeys = selectedScheduleCellKeySet.has(clickedKey) && selectedScheduleCellKeys.length > 1
+            && selectedSchedulePersonIds.length === 0 ? [...selectedScheduleCellKeys] : null;
+          if (groupKeys) {
+            selectedPassContextKeysRef.current = groupKeys;
+            const cells = groupKeys.map(key => {
+              const divider = key.lastIndexOf('|');
+              const personId = key.slice(0, divider);
+              const dateStr = key.slice(divider + 1);
+              return {
+                key, personId, dateStr,
+                unitId: CARE_STAFF_POSITION.get(personId)?.unitId,
+                role: employees.find(employee => employee.id === personId)?.role,
+                shift: getScheduleShift(personId, parseDate(dateStr), selectedPass),
+                need: resourceNeeds.find(need => need.personId === personId && need.dateStr === dateStr && need.status !== 'Borttaget'),
+                order: resourceOrders.find(order => order.personId === personId && order.dateStr === dateStr && order.status !== 'Avbruten'),
+                assigned: fills.some(fill => fill.personId === personId && fill.dateStr === dateStr),
+              };
+            });
+            const validPasses = cells.every(cell => cell.shift && cell.unitId && careAccessibleUnitIds.has(cell.unitId));
+            const future = cells.every(cell => cell.dateStr >= TODAY_STR);
+            const openNeeds = cells.every(cell => cell.need?.status === 'Öppet' && !cell.need.workflowStatus && !cell.order);
+            const canCreate = careCanAssess && validPasses && future && cells.every(cell => !cell.need && !cell.order && !cell.assigned && !noReplacementKeys.has(cell.key));
+            const canOrder = (careCanManage || careCanStaff) && validPasses && future && openNeeds;
+            const canAssign = careCanStaff && validPasses && future && openNeeds && cells.every(cell => !cell.assigned);
+            const seriesTargets = cells.map(cell => scheduleSeriesTarget(cell.personId, cell.dateStr));
+            const canFind = careCanStaff && seriesTargets.every(Boolean) && seriesTargets.every(target => target?.unitId === seriesTargets[0]?.unitId && target?.role === seriesTargets[0]?.role);
+            const allAbsences = cells.every(cell => Boolean(RUNTIME_ABSENCE_SHIFTS[cell.key]));
+            const allNoReplacement = cells.every(cell => noReplacementKeys.has(cell.key));
+            const noReplacementAction = allNoReplacement ? 'clear-no-replacement' : 'mark-no-replacement';
+            const canSetNoReplacement = careCanAssess && allAbsences && future && (allNoReplacement || cells.every(cell => !noReplacementKeys.has(cell.key) && !cell.assigned));
+            const expandedSeries = Array.from(new Set(cells.flatMap(cell => absenceSeriesKeys(cell.personId, cell.dateStr))));
+            actions = actions.map(action => {
+              let disabled = action.disabled;
+              let title = action.title;
+              switch (action.id) {
+                case 'find-substitute': disabled = !canFind; break;
+                case 'find-activity-substitute': disabled = true; title = 'Välj ett pass för aktivitetsspecifik ersättning.'; break;
+                case 'order-resource': disabled = !canOrder; break;
+                case 'assign-direct': disabled = !canAssign; break;
+                case 'make-vacancy':
+                case 'primary': disabled = !canCreate; break;
+                case 'show-details': disabled = true; title = 'Välj ett pass för att visa dess detaljer.'; break;
+                case 'mark-no-replacement':
+                case 'clear-no-replacement': disabled = !canSetNoReplacement || action.id !== noReplacementAction; break;
+                case 'select-absence-series': disabled = !allAbsences || expandedSeries.length <= cells.length; break;
+                default: disabled = true;
+              }
+              return { ...action, disabled, title };
+            });
+            if (allAbsences && expandedSeries.length > 1 && !actions.some(action => action.id === 'select-absence-series')) {
+              actions.push({ id: 'select-absence-series', text: `Markera hela frånvaroserien (${expandedSeries.length})`, icon: 'layer-group', disabled: expandedSeries.length <= cells.length });
+            }
+          }
+          actions.push({ id: 'comment-selection', text: 'Kommentera', icon: 'comment', beginGroup: true });
+        }
         setContextActions(actions);
       } else {
         ctxRef.current = null;
@@ -5138,8 +5198,8 @@ export const Schema = ({
     };
     document.addEventListener('contextmenu', onCtx, true);
     return () => document.removeEventListener('contextmenu', onCtx, true);
-  }, [activityFills, alwaysShowResourceNeeds, careCanAssess, careCanManage, careCanStaff, careOrganisation, fills, noReplacementKeys, remainingPasses, resourceNeedPrototype,
-    selectedScheduleCellKeySet, selectedScheduleItemCount, selectedSchedulePersonIdSet]);
+  }, [activityFills, alwaysShowResourceNeeds, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, careOrganisation, fills, noReplacementKeys, remainingPasses, resourceNeedPrototype, resourceNeeds, resourceOrders,
+    selectedPass, selectedScheduleCellKeySet, selectedScheduleCellKeys, selectedScheduleItemCount, selectedSchedulePersonIds, selectedSchedulePersonIdSet]);
 
   // ── Employees ──
   const employees = useMemo<ScheduleEmployee[]>(() =>
@@ -5319,7 +5379,7 @@ export const Schema = ({
     const personId = person?.dataset.personId ?? '';
     if (!cellKey && !personId) return;
     const clickedSelected = cellKey ? selectedScheduleCellKeySet.has(cellKey) : selectedSchedulePersonIdSet.has(personId);
-    if (selectedScheduleItemCount > 1 && clickedSelected) {
+    if (selectedScheduleItemCount > 1 && clickedSelected && (!cellKey || selectedSchedulePersonIds.length > 0)) {
       event.preventDefault();
       event.stopPropagation();
       setScheduleSelectionMenu({
@@ -8159,6 +8219,57 @@ export const Schema = ({
     const selectedAction = event.itemData;
     const action = selectedAction?.id;
     if (!target || !selectedAction || selectedAction.disabled || !action) return;
+    const groupKeys = selectedPassContextKeysRef.current;
+    selectedPassContextKeysRef.current = null;
+    if (action === 'comment-selection') {
+      if (target.fromPersonDetail) setPersonDetailId(null);
+      setScheduleSelectionComment({ cellKeys: groupKeys ?? [`${target.personId}|${target.dateStr}`], personIds: [] });
+      setScheduleSelectionCommentText('');
+      return;
+    }
+    if (groupKeys && groupKeys.length > 1) {
+      const cells = groupKeys.map(key => {
+        const divider = key.lastIndexOf('|');
+        const personId = key.slice(0, divider);
+        const dateStr = key.slice(divider + 1);
+        return { key, personId, dateStr,
+          need: resourceNeeds.find(need => need.personId === personId && need.dateStr === dateStr && need.status !== 'Borttaget'),
+          order: resourceOrders.find(order => order.personId === personId && order.dateStr === dateStr && order.status !== 'Avbruten'),
+        };
+      });
+      if (cells.some(cell => !careAccessibleUnitIds.has(CARE_STAFF_POSITION.get(cell.personId)?.unitId ?? ''))) return;
+      if (target.fromPersonDetail) setPersonDetailId(null);
+      if (action === 'select-absence-series') {
+        const keys = Array.from(new Set(cells.flatMap(cell => absenceSeriesKeys(cell.personId, cell.dateStr))));
+        if (keys.length <= cells.length) return;
+        setSelectedScheduleCellKeys(keys);
+        setSelectedSchedulePersonIds([]);
+        scheduleSelectionAnchorRef.current = { kind: 'cell', personId: target.personId, dateStr: target.dateStr };
+        return;
+      }
+      if (action === 'mark-no-replacement' || action === 'clear-no-replacement') {
+        cells.forEach(cell => toggleNoReplacement(cell.personId, cell.dateStr));
+        return;
+      }
+      if (action === 'make-vacancy' || action === 'primary') {
+        setScheduleVacancyConfirmation(groupKeys);
+        return;
+      }
+      if (action === 'order-resource' || action === 'assign-direct') {
+        const needs = cells.flatMap(cell => cell.need?.status === 'Öppet' && !cell.need.workflowStatus && !cell.order ? [cell.need.id] : []);
+        if (needs.length !== cells.length) return;
+        if (action === 'order-resource') handleOrderAllResourceNeeds(needs);
+        else handleAssignAllResourceNeeds(needs);
+        return;
+      }
+      if (action === 'find-substitute') {
+        const series = cells.map(cell => scheduleSeriesTarget(cell.personId, cell.dateStr));
+        if (series.every((item): item is PassSeriesTarget => Boolean(item))
+          && series.every(item => item.unitId === series[0].unitId && item.role === series[0].role)) openPassSeries(series);
+        return;
+      }
+      return;
+    }
     if (careOrganisation) {
       if (!careAccessibleUnitIds.has(CARE_STAFF_POSITION.get(target.personId)?.unitId ?? '')) return;
       if (action !== 'show-details'
@@ -8272,7 +8383,7 @@ export const Schema = ({
         getColorScheme(target.personId, target.dateStr, fills, vacancyKeys),
       );
     }
-  }, [addPassActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, careOrganisation, createResourceNeed, employees, fills, getScheduleShift, handleDirectAssignment, handleOpenDetail, handleOpenExtraPanel, handleOpenScheduleActivityPanel, handleOpenVacancyPanel, handleOpenResourceOrderDialog, navigateTo, openSicknessDialog, remainingPasses, resourceNeedPrototype, selectedOrganisation, toggleNoReplacement, vacancyKeys]);
+  }, [addPassActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, careOrganisation, createResourceNeed, employees, fills, getScheduleShift, handleAssignAllResourceNeeds, handleDirectAssignment, handleOpenDetail, handleOpenExtraPanel, handleOpenScheduleActivityPanel, handleOpenVacancyPanel, handleOpenResourceOrderDialog, handleOrderAllResourceNeeds, navigateTo, openPassSeries, openSicknessDialog, remainingPasses, resourceNeedPrototype, resourceNeeds, resourceOrders, selectedOrganisation, toggleNoReplacement, vacancyKeys]);
 
   const handlePassDetailContextAction = useCallback((action: ContextAction) => {
     if (!detailState) return;
