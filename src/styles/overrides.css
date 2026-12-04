@@ -13648,7 +13648,8 @@ input.schema-sub-checkbox:checked::after {
 .schema-page-hospital .schema-pass-detail-chart:has(.schema-activity-timeline-absence) {
   background-color: #f3c5ce;
 }
-.schema-page-hospital td.schema-absence-cell:not(.schema-partial-absence-cell) {
+.schema-page-hospital td.schema-absence-cell:not(.schema-partial-absence-cell),
+.schema-person-schedule-table td.schema-absence-cell:not(.schema-partial-absence-cell) {
   background-color: #f3c5ce !important;
 }
 .schema-page-hospital .schema-activity-legend-swatch.schema-activity-absence-swatch-care {

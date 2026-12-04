@@ -598,6 +598,9 @@ const RUNTIME_ABSENCE_REASONS: Record<string, AbsenceReason> = {
   [`${_pid4}|${dateOffsetFromToday(4)}`]: 'Semester',
   [`${_pid4}|${dateOffsetFromToday(5)}`]: 'Semester',
 };
+// Calendar-day markers also cover days off inside an absence period. Pass-level
+// absences remain separate so days off never create staffing needs.
+const RUNTIME_ABSENCE_DAYS: Record<string, AbsenceReason> = { ...RUNTIME_ABSENCE_REASONS };
 const INITIAL_RESOURCE_NEED_KEYS = new Set([`${_pid0}|${TODAY_STR}`, `${_pid3}|${dateOffsetFromToday(1)}`, `${_pid4}|${dateOffsetFromToday(2)}`]);
 const REPLACED_PAST_PRESCHOOL_ABSENCE_KEYS = [
   `${_pid2}|2026-09-05`, `${_pid10}|2026-09-10`, `${_pid12}|2026-09-11`,
@@ -605,8 +608,8 @@ const REPLACED_PAST_PRESCHOOL_ABSENCE_KEYS = [
 ];
 function getAbsenceCaption(personId: string, dateStr: string): string | undefined {
   const key = `${personId}|${dateStr}`;
-  if (!RUNTIME_ABSENCE_SHIFTS[key]) return undefined;
-  const reason = RUNTIME_ABSENCE_REASONS[key];
+  if (!RUNTIME_ABSENCE_SHIFTS[key] && !RUNTIME_ABSENCE_DAYS[key]) return undefined;
+  const reason = RUNTIME_ABSENCE_DAYS[key] ?? RUNTIME_ABSENCE_REASONS[key];
   const interval = RUNTIME_ABSENCE_INTERVALS[key];
   return `Frånvaro${interval ? ` ${interval.start}–${interval.end}` : ''}${reason ? ` · ${reason}` : ''}`;
 }
@@ -661,13 +664,13 @@ function addDays(d: Date, n: number): Date { const r=new Date(d); r.setDate(r.ge
 function absenceSeriesKeys(personId: string, dateStr: string): string[] {
   const key = `${personId}|${dateStr}`;
   if (!RUNTIME_ABSENCE_SHIFTS[key]) return [];
-  const reason = RUNTIME_ABSENCE_REASONS[key];
+  const reason = RUNTIME_ABSENCE_DAYS[key] ?? RUNTIME_ABSENCE_REASONS[key];
   const keys = [key];
   for (const direction of [-1, 1]) {
     for (let offset = direction; Math.abs(offset) <= 366; offset += direction) {
       const next = `${personId}|${toDateStr(addDays(parseDate(dateStr), offset))}`;
-      if (!RUNTIME_ABSENCE_SHIFTS[next] || RUNTIME_ABSENCE_REASONS[next] !== reason) break;
-      keys.push(next);
+      if (RUNTIME_ABSENCE_DAYS[next] !== reason) break;
+      if (RUNTIME_ABSENCE_SHIFTS[next]) keys.push(next);
     }
   }
   return keys.sort();
@@ -1016,9 +1019,10 @@ function careLongAbsencePermille(role: string): number {
   return 35;
 }
 
-function createCareSeedAbsences(): CareSeedAbsence[] {
+function createCareSeedAbsences(): { entries: CareSeedAbsence[]; days: Record<string, AbsenceReason> } {
   const today = parseDate(TODAY_STR);
   const entries = new Map<string, CareSeedAbsence>();
+  const days: Record<string, AbsenceReason> = {};
   const staff = CARE_PEOPLE.filter(person => !person.poolKind);
   const dates = Array.from({ length: 78 }, (_, index) => addDays(today, index - 7));
   const longTermIds = new Set(staff.filter(person =>
@@ -1026,13 +1030,16 @@ function createCareSeedAbsences(): CareSeedAbsence[] {
 
   staff.forEach(person => {
     dates.forEach(date => {
-      const shift = getCareScheduleShift(person.id, date);
-      if (!shift) return;
       const dateStr = toDateStr(date);
       const threeDayPeriod = Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000 / 3);
       const sick = longTermIds.has(person.id) || careSeedHash(`${person.id}|sick|${threeDayPeriod}`) % 1000 < 25;
       const vab = !sick && careSeedHash(`${person.id}|vab|${threeDayPeriod}`) % 1000 < 8;
-      if (sick || vab) entries.set(`${person.id}|${dateStr}`, { personId: person.id, dateStr, shift, reason: sick ? 'Sjuk' : 'VAB' });
+      if (!sick && !vab) return;
+      const key = `${person.id}|${dateStr}`;
+      const reason = sick ? 'Sjuk' : 'VAB';
+      days[key] = reason;
+      const shift = getCareScheduleShift(person.id, date);
+      if (shift) entries.set(key, { personId: person.id, dateStr, shift, reason });
     });
   });
 
@@ -1056,17 +1063,19 @@ function createCareSeedAbsences(): CareSeedAbsence[] {
       const bestOptions = options.filter(option => option.longestRun === bestRun);
       const selected = bestOptions[careSeedHash(`${unit.id}|person|${period}`) % bestOptions.length];
       selected?.shifts.forEach((shift, offset) => {
-        if (!shift) return;
         const dateStr = toDateStr(selected.leaveDates[offset]);
-        entries.set(`${selected.person.id}|${dateStr}`, { personId: selected.person.id, dateStr, shift, reason: 'Semester' });
+        const key = `${selected.person.id}|${dateStr}`;
+        days[key] = 'Semester';
+        if (shift) entries.set(key, { personId: selected.person.id, dateStr, shift, reason: 'Semester' });
       });
     });
   });
 
-  return [...entries.values()];
+  return { entries: [...entries.values()], days };
 }
 
-const CARE_SEED_ABSENCES = createCareSeedAbsences();
+const { entries: CARE_SEED_ABSENCES, days: CARE_SEED_ABSENCE_DAYS } = createCareSeedAbsences();
+Object.assign(RUNTIME_ABSENCE_DAYS, CARE_SEED_ABSENCE_DAYS);
 CARE_SEED_ABSENCES.forEach(({ personId, dateStr, shift, reason }) => {
   const key = `${personId}|${dateStr}`;
   RUNTIME_ABSENCE_SHIFTS[key] = shift;
@@ -1087,6 +1096,7 @@ if (CARE_PARTIAL_ABSENCE_EXAMPLE) {
   const key = `${personId}|${dateStr}`;
   RUNTIME_ABSENCE_SHIFTS[key] = shift;
   RUNTIME_ABSENCE_REASONS[key] = 'VAB';
+  RUNTIME_ABSENCE_DAYS[key] = 'VAB';
   RUNTIME_ABSENCE_INTERVALS[key] = { start: '10:00', end: '14:00' };
 }
 const CARE_SAME_DAY_AVAILABILITY_EXAMPLE: SubAvailability = { startH: 18, startM: 0, endH: 22, endM: 0 };
@@ -1332,6 +1342,7 @@ function seedForwardPreschoolAbsences(): void {
   REPLACED_PAST_PRESCHOOL_ABSENCE_KEYS.forEach(key => {
     delete RUNTIME_ABSENCE_SHIFTS[key];
     delete RUNTIME_ABSENCE_REASONS[key];
+    delete RUNTIME_ABSENCE_DAYS[key];
   });
 
   examples.forEach(({ employeeIndex, firstOffset }) => {
@@ -1345,6 +1356,7 @@ function seedForwardPreschoolAbsences(): void {
       if (RUNTIME_ABSENCE_REASONS[key]) continue;
       RUNTIME_ABSENCE_SHIFTS[key] = getCellShift(employee.id, date, 'alla') ?? schedule.shift;
       RUNTIME_ABSENCE_REASONS[key] = 'Sjuk';
+      RUNTIME_ABSENCE_DAYS[key] = 'Sjuk';
       break;
     }
   });
@@ -8360,9 +8372,10 @@ export const Schema = ({
     const seriesId = startDate !== endDate ? `care-series-${crypto.randomUUID()}` : undefined;
     for (let date = new Date(start); date <= end; date = addDays(date, 1)) {
       const dateStr = toDateStr(date);
+      const key = `${personId}|${dateStr}`;
+      RUNTIME_ABSENCE_DAYS[key] = reason;
       const shift = getScheduleShift(personId, date, 'alla');
       if (shift) {
-        const key = `${personId}|${dateStr}`;
         const interval = startDate === endDate ? { start: startTime, end: endTime } : { start: shift.start, end: shift.end };
         RUNTIME_ABSENCE_SHIFTS[key] = shift;
         RUNTIME_ABSENCE_REASONS[key] = reason;
@@ -8904,18 +8917,20 @@ export const Schema = ({
           const nightCarryColor = previousShift?.type === 'night'
             ? getColorScheme(personDetailEmployee.id, previousDateStr, fills, vacancyKeys) : null;
           const isAbsent = Boolean(RUNTIME_ABSENCE_SHIFTS[key]);
+          const isAbsentDay = careOrganisation && Boolean(RUNTIME_ABSENCE_DAYS[key]);
           const partialAbsence = isPartialAbsence(personDetailEmployee.id, dateStr);
+          const fullDayAbsence = isAbsentDay && !partialAbsence;
           const isVacant = vacancyKeys.includes(key);
           const ctxType: ContextTargetType | undefined = shift ? isAbsent ? isVacant ? 'vacant' : 'absence' : 'normal' : undefined;
           const color = shift ? getColorScheme(personDetailEmployee.id, dateStr, fills, vacancyKeys) : 'normal';
           const fill = fills.find(item => item.personId === personDetailEmployee.id && item.dateStr === dateStr);
           const candidateId = internalCandidateId(personDetailEmployee.id);
-          const selfAvailability = (!shift || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, dateStr)]))
+          const selfAvailability = !fullDayAbsence && (!shift || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, dateStr)]))
             ? getSubAvailability(candidateId, column.date, effectiveAvailabilityOverrides, substituteAbsences) : null;
           const previousAvailability = (!getScheduleShift(personDetailEmployee.id, previousDate, 'alla')
             || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, previousDateStr)]))
             ? getSubAvailability(candidateId, previousDate, effectiveAvailabilityOverrides, substituteAbsences) : null;
-          const carryInAvailability = carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
+          const carryInAvailability = !fullDayAbsence && carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
           const assignedPass = fills.find(item => item.substituteId === candidateId && item.dateStr === dateStr);
           const assignedActivity = Object.values(activityFills).find(item => item.substituteId === candidateId && item.dateStr === dateStr);
           const bookedAssignment = assignedActivity
@@ -8940,7 +8955,7 @@ export const Schema = ({
             data-person-id={personDetailEmployee.id} data-date-str={dateStr} data-ctx-type={ctxType}
             data-activities={JSON.stringify(activities)} aria-selected={selectedScheduleCellKeySet.has(key)}
             className={['schema-person-schedule-cell', 'schema-day-cell',
-              'schema-activity-timeline-cell', isAbsent ? 'schema-absence-cell' : '', partialAbsence ? 'schema-partial-absence-cell' : '', viewType === 'month-columns' ? 'schema-month-col-cell' : '',
+              'schema-activity-timeline-cell', isAbsentDay || isAbsent ? 'schema-absence-cell' : '', partialAbsence ? 'schema-partial-absence-cell' : '', viewType === 'month-columns' ? 'schema-month-col-cell' : '',
               column.isWeekend ? 'schema-weekend-cell' : '', dateStr === TODAY_STR ? 'schema-today-col' : '',
               ctxType ? 'schema-ctx-cell' : '', selectedScheduleCellKeySet.has(key) ? 'schema-grid-cell-selected' : '',
               personDetailDate === dateStr ? 'schema-person-schedule-date-selected' : '',
@@ -9463,7 +9478,9 @@ export const Schema = ({
                           const employeeFill = fills.find(f => f.personId === emp.id && f.dateStr === ds);
                           const absenceKey = `${emp.id}|${ds}`;
                           const isAbsent  = !!RUNTIME_ABSENCE_SHIFTS[absenceKey];
+                          const isAbsentDay = careOrganisation && Boolean(RUNTIME_ABSENCE_DAYS[absenceKey]);
                           const partialAbsence = isPartialAbsence(emp.id, ds);
+                          const fullDayAbsence = isAbsentDay && !partialAbsence;
                           const absenceInterval = getAbsenceInterval(emp.id, ds);
                           const absenceCaption = getAbsenceCaption(emp.id, ds);
                           const isVacant  = vacancyKeys.includes(absenceKey);
@@ -9503,13 +9520,13 @@ export const Schema = ({
 
                           if (hasActivityTimeline) {
                             const candidateId = internalCandidateId(emp.id);
-                            const selfAvailability = (!shift || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, ds)]))
+                            const selfAvailability = !fullDayAbsence && (!shift || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, ds)]))
                               ? getSubAvailability(candidateId, col.date, effectiveAvailabilityOverrides, substituteAbsences)
                               : null;
                             const previousAvailability = (!getScheduleShift(emp.id, previousDate, 'alla')
                               || Boolean(substituteAvailabilityOverrides[substituteAvailabilityKey(candidateId, previousDateStr)]))
                               ? getSubAvailability(candidateId, previousDate, effectiveAvailabilityOverrides, substituteAbsences) : null;
-                            const carryInAvailability = carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
+                            const carryInAvailability = !fullDayAbsence && carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
                             const assignedPass = fills.find(fill => fill.substituteId === candidateId && fill.dateStr === ds);
                             const assignedActivity = Object.values(activityFills).find(fill => fill.substituteId === candidateId && fill.dateStr === ds);
                             const bookedAssignment = assignedActivity
@@ -9532,7 +9549,7 @@ export const Schema = ({
                                 className={[
                                   'schema-day-cell',
                                   'schema-activity-timeline-cell',
-                                  isAbsent ? 'schema-absence-cell' : '',
+                                  isAbsentDay || isAbsent ? 'schema-absence-cell' : '',
                                   partialAbsence ? 'schema-partial-absence-cell' : '',
                                   viewType === 'month-columns' ? 'schema-month-col-cell' : '',
                                   col.isWeekend ? 'schema-weekend-cell' : '',
@@ -9601,7 +9618,7 @@ export const Schema = ({
                             return (
                               <td
                                 key={ci}
-                                className={['schema-month-col-cell', isAbsent ? 'schema-absence-cell' : '', col.isWeekend ? 'schema-weekend-cell' : '', ds === TODAY_STR ? 'schema-today-col' : '', ctxType ? 'schema-ctx-cell' : '', nightCarryColor ? 'schema-night-carry-cell' : '', selectedScheduleCellKeySet.has(`${emp.id}|${ds}`) ? 'schema-grid-cell-selected' : '', highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : ''].filter(Boolean).join(' ')}
+                                className={['schema-month-col-cell', isAbsentDay || isAbsent ? 'schema-absence-cell' : '', col.isWeekend ? 'schema-weekend-cell' : '', ds === TODAY_STR ? 'schema-today-col' : '', ctxType ? 'schema-ctx-cell' : '', nightCarryColor ? 'schema-night-carry-cell' : '', selectedScheduleCellKeySet.has(`${emp.id}|${ds}`) ? 'schema-grid-cell-selected' : '', highlightedScheduleObject?.personId === emp.id && highlightedScheduleObject.dateStr === ds && !highlightedScheduleObject.activityId ? isPrimaryScheduleSelection ? 'schema-schedule-object-selected' : 'schema-schedule-object-related' : isCandidateBookingRelatedToSchedule(emp.id, ds) ? 'schema-schedule-object-related' : ''].filter(Boolean).join(' ')}
                                 data-feedback-anchor={`schedule-cell:${emp.id}:${ds}`}
                                 data-person-id={emp.id}
                                 data-date-str={ds}
