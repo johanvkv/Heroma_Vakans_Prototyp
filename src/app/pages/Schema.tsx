@@ -1745,7 +1745,6 @@ function ActivityTimelineCell({ shift, activities, activityFills, availability, 
       width: overlap ? `calc(${width}% + ${overlap}px)` : `${width}%`,
     };
   };
-  const { start: availabilityStart, end: availabilityEnd } = availability ? availabilityInterval(availability) : { start: '', end: '' };
   const carryAvailabilityEnd = carryInAvailability ? availabilityInterval(carryInAvailability).end : '';
   const totalTime = shift ? `${shift.start}–${shift.end}`
     : bookedAssignment ? `${bookedAssignment.start}–${bookedAssignment.end}`
@@ -1849,18 +1848,6 @@ function ActivityTimelineCell({ shift, activities, activityFills, availability, 
       </div>}
       {!shift && !bookedAssignment && <div className="schema-activity-row" aria-hidden="true" />}
       </div>
-      {availability && !shift && !bookedAssignment && rangeSegments(availabilityStart, availabilityEnd, 'start').map((segment, index) => <span
-        key={`availability-${index}`}
-        className={`schema-activity-availability-window${timeToMinutes(availabilityEnd) <= timeToMinutes(availabilityStart) ? ' schema-availability-start' : ''}`}
-        style={segmentStyle(segment.start, segment.end, false, segment.end === '24:00')}
-        title={`Tillgänglig ${fmtAvailTime(availability)}`}
-      />)}
-      {carryInAvailability && !shift && !bookedAssignment && rangeSegments(availabilityInterval(carryInAvailability).start, carryAvailabilityEnd, 'carry').map((segment, index) => <span
-        key={`availability-carry-${index}`}
-        className="schema-activity-availability-window schema-availability-carry"
-        style={segmentStyle(segment.start, segment.end, true)}
-        title={`Tillgänglig till ${carryAvailabilityEnd} · fortsättning från föregående dag`}
-      />)}
       <div className={`schema-activity-captions${hospitalMode ? ' schema-activity-captions-hospital' : ''}`}>
         {totalTime && <span className="schema-activity-time-line"><span className="schema-activity-total-time">{totalTime}</span>{resourceNeedSource && <span className="schema-activity-resource-need-caption" aria-hidden="true" title={`${needTypeLabel} resursbehov`}><i className="fa-solid fa-user-clock" /></span>}</span>}
         {carryInShift?.type === 'night' && <span className="schema-activity-carry-time">22:00–{carryInShift.end} · fortsättning</span>}
