@@ -4373,6 +4373,12 @@ function CareStaffingCaseCard({ need, order, candidates, units, canEdit, onSaveD
   const item = need ?? order;
   if (!item) return null;
   return <div className="order-detail-card">
+    {seriesMembers && seriesMembers.length > 1 && <DetailSection title={`Resursbehovsserie · ${seriesMembers.length} pass`} icon="fa-layer-group">
+      <div className="care-staffing-series-members">{[...seriesMembers].sort((a, b) => a.dateStr.localeCompare(b.dateStr)).map(member =>
+        <button key={member.id} type="button" className={member.id === item.id ? 'active' : ''} onClick={() => onSelectSeriesMember?.(member)}>
+          {fmtDay(parseDate(member.dateStr))} · {member.shift.start}–{member.shift.end}
+        </button>)}</div>
+    </DetailSection>}
     <CareStaffingDetails key={item.id}
       initial={careStaffingInput(item, fallbackActivities)} units={units} defaultUnitId={careItemUnitId(item) ?? ''}
       canEdit={canEdit} onSave={onSaveDetails} onDirtyChange={onDirtyChange}
@@ -4380,12 +4386,6 @@ function CareStaffingCaseCard({ need, order, candidates, units, canEdit, onSaveD
       absenceInfo={need && (need.source === 'frånvaro' || need.reason)
         ? { personId: need.personId, personName: need.personName, reason: need.reason } : undefined}
       onOpenAbsentPerson={onOpenAbsentPerson} onConfirmAssignment={onConfirmAssignment} />
-    {seriesMembers && seriesMembers.length > 1 && <DetailSection title={`Resursbehovsserie · ${seriesMembers.length} pass`} icon="fa-layer-group">
-      <div className="care-staffing-series-members">{[...seriesMembers].sort((a, b) => a.dateStr.localeCompare(b.dateStr)).map(member =>
-        <button key={member.id} type="button" className={member.id === item.id ? 'active' : ''} onClick={() => onSelectSeriesMember?.(member)}>
-          {fmtDay(parseDate(member.dateStr))} · {member.shift.start}–{member.shift.end}
-        </button>)}</div>
-    </DetailSection>}
     {orderDraft && <DetailSection title="Beställning" icon="fa-cart-shopping">
       <label className="care-staffing-order-message">Ytterligare information till den hanterande enheten
         <textarea value={orderDraft.message ?? ''} onChange={event => onOrderDraftMessageChange?.(event.currentTarget.value)} rows={4}
@@ -4504,7 +4504,6 @@ export const Schema = ({
   const [scheduleSelectionMenu, setScheduleSelectionMenu] = useState<ScheduleSelectionMenu | null>(null);
   const [scheduleSelectionComment, setScheduleSelectionComment] = useState<ScheduleSelectionTargets | null>(null);
   const [scheduleSelectionCommentText, setScheduleSelectionCommentText] = useState('');
-  const [scheduleVacancyConfirmation, setScheduleVacancyConfirmation] = useState<string[] | null>(null);
   const [highlightedScheduleObject, setHighlightedScheduleObject] = useState<{ personId: string; dateStr: string; activityId?: string } | null>(null);
   const [highlightedNeedId, setHighlightedNeedId] = useState<string | null>(null);
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
@@ -4787,7 +4786,6 @@ export const Schema = ({
     scheduleSelectionAnchorRef.current = null;
     setScheduleSelectionMenu(null);
     setScheduleSelectionComment(null);
-    setScheduleVacancyConfirmation(null);
     setDetailState(null);
     setPersonDetailId(null);
     setResourceNeedDetail(null);
@@ -8214,6 +8212,29 @@ export const Schema = ({
     setAbsenceVersion(version => version + 1);
   }, [absenceDialogState, addPassActivity, addPersonActivity, automation?.isAutomationActive, careCanAssess, createResourceNeed, getScheduleShift, resourceNeedPrototype]);
 
+  const createSelectedScheduleVacancies = useCallback((keys: string[]) => {
+    if (!keys.length || !careCanAssess) return;
+    const targets = Array.from(new Set(keys)).map(key => {
+      const divider = key.lastIndexOf('|');
+      const personId = key.slice(0, divider);
+      const dateStr = key.slice(divider + 1);
+      return { key, personId, dateStr, shift: getScheduleShift(personId, parseDate(dateStr), selectedPass) };
+    });
+    if (targets.some(target => !target.shift || target.dateStr < TODAY_STR
+      || noReplacementKeys.has(target.key)
+      || !careAccessibleUnitIds.has(CARE_STAFF_POSITION.get(target.personId)?.unitId ?? '')
+      || resourceNeeds.some(need => need.personId === target.personId && need.dateStr === target.dateStr && need.status !== 'Borttaget')
+      || resourceOrders.some(order => order.personId === target.personId && order.dateStr === target.dateStr && order.status !== 'Avbruten')
+      || fills.some(fill => fill.personId === target.personId && fill.dateStr === target.dateStr))) return;
+    const first = targets[0];
+    const sameUnitAndRole = targets.length > 1 && targets.every(target =>
+      CARE_STAFF_POSITION.get(target.personId)?.unitId === CARE_STAFF_POSITION.get(first.personId)?.unitId
+      && employees.find(employee => employee.id === target.personId)?.role === employees.find(employee => employee.id === first.personId)?.role);
+    const seriesId = sameUnitAndRole ? `care-series-${crypto.randomUUID()}` : undefined;
+    targets.forEach(target => createResourceNeed(target.personId, target.dateStr, target.shift!,
+      RUNTIME_ABSENCE_REASONS[target.key], RUNTIME_ABSENCE_SHIFTS[target.key] ? 'frånvaro' : 'vakans', true, seriesId));
+  }, [careAccessibleUnitIds, careCanAssess, createResourceNeed, employees, fills, getScheduleShift, noReplacementKeys, resourceNeeds, resourceOrders, selectedPass]);
+
   const handleContextAction = useCallback((event: { itemData?: ContextAction }) => {
     const target = ctxRef.current;
     const selectedAction = event.itemData;
@@ -8252,7 +8273,7 @@ export const Schema = ({
         return;
       }
       if (action === 'make-vacancy' || action === 'primary') {
-        setScheduleVacancyConfirmation(groupKeys);
+        createSelectedScheduleVacancies(groupKeys);
         return;
       }
       if (action === 'order-resource' || action === 'assign-direct') {
@@ -8383,7 +8404,7 @@ export const Schema = ({
         getColorScheme(target.personId, target.dateStr, fills, vacancyKeys),
       );
     }
-  }, [addPassActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, careOrganisation, createResourceNeed, employees, fills, getScheduleShift, handleAssignAllResourceNeeds, handleDirectAssignment, handleOpenDetail, handleOpenExtraPanel, handleOpenScheduleActivityPanel, handleOpenVacancyPanel, handleOpenResourceOrderDialog, handleOrderAllResourceNeeds, navigateTo, openPassSeries, openSicknessDialog, remainingPasses, resourceNeedPrototype, resourceNeeds, resourceOrders, selectedOrganisation, toggleNoReplacement, vacancyKeys]);
+  }, [addPassActivity, careAccessibleUnitIds, careCanAssess, careCanManage, careCanStaff, careOrganisation, createResourceNeed, createSelectedScheduleVacancies, employees, fills, getScheduleShift, handleAssignAllResourceNeeds, handleDirectAssignment, handleOpenDetail, handleOpenExtraPanel, handleOpenScheduleActivityPanel, handleOpenVacancyPanel, handleOpenResourceOrderDialog, handleOrderAllResourceNeeds, navigateTo, openPassSeries, openSicknessDialog, remainingPasses, resourceNeedPrototype, resourceNeeds, resourceOrders, selectedOrganisation, toggleNoReplacement, vacancyKeys]);
 
   const handlePassDetailContextAction = useCallback((action: ContextAction) => {
     if (!detailState) return;
@@ -8452,7 +8473,7 @@ export const Schema = ({
       setScheduleSelectionComment({ cellKeys: menu.cellKeys, personIds: menu.personIds });
       setScheduleSelectionCommentText('');
     } else if (action === 'create-vacancies' && selectionMenuCanCreateVacancies) {
-      setScheduleVacancyConfirmation(menu.cellKeys);
+      createSelectedScheduleVacancies(menu.cellKeys);
     } else if (action === 'series' && selectionMenuCanHandleSeries) {
       openPassSeries(selectionMenuSeriesTargets);
     } else if (action === 'order' && selectionMenuCanOrder) {
@@ -8482,34 +8503,6 @@ export const Schema = ({
     setScheduleSelectionComment(null);
     setScheduleSelectionCommentText('');
   };
-  const createSelectedScheduleVacancies = () => {
-    const keys = scheduleVacancyConfirmation;
-    if (!keys || !careCanAssess) return;
-    const targets = keys.map(key => {
-      const divider = key.lastIndexOf('|');
-      const personId = key.slice(0, divider);
-      const dateStr = key.slice(divider + 1);
-      return { key, personId, dateStr, shift: getScheduleShift(personId, parseDate(dateStr), selectedPass) };
-    });
-    if (targets.some(target => !target.shift || target.dateStr < TODAY_STR
-      || noReplacementKeys.has(target.key)
-      || !careAccessibleUnitIds.has(CARE_STAFF_POSITION.get(target.personId)?.unitId ?? '')
-      || resourceNeeds.some(need => need.personId === target.personId && need.dateStr === target.dateStr && need.status !== 'Borttaget')
-      || resourceOrders.some(order => order.personId === target.personId && order.dateStr === target.dateStr && order.status !== 'Avbruten')
-      || fills.some(fill => fill.personId === target.personId && fill.dateStr === target.dateStr))) {
-      setScheduleVacancyConfirmation(null);
-      return;
-    }
-    const first = targets[0];
-    const sameUnitAndRole = targets.length > 1 && targets.every(target =>
-      CARE_STAFF_POSITION.get(target.personId)?.unitId === CARE_STAFF_POSITION.get(first.personId)?.unitId
-      && employees.find(employee => employee.id === target.personId)?.role === employees.find(employee => employee.id === first.personId)?.role);
-    const seriesId = sameUnitAndRole ? `care-series-${crypto.randomUUID()}` : undefined;
-    targets.forEach(target => createResourceNeed(target.personId, target.dateStr, target.shift!,
-      RUNTIME_ABSENCE_REASONS[target.key], RUNTIME_ABSENCE_SHIFTS[target.key] ? 'frånvaro' : 'vakans', true, seriesId));
-    setScheduleVacancyConfirmation(null);
-  };
-
   // ── Handlers: drag / drop ──
   const handleDragStartSub = useCallback((e: React.DragEvent, subId: string) => {
     const selectedIds = subScrollRef.current
@@ -9587,28 +9580,6 @@ export const Schema = ({
               <div className="schema-dialog-actions">
                 <button type="button" className="btn-primary" disabled={!scheduleSelectionCommentText.trim()} onClick={submitScheduleSelectionComment}>Spara kommentar</button>
                 <button type="button" className="btn-secondary" onClick={() => setScheduleSelectionComment(null)}>Avbryt</button>
-              </div>
-            </div>
-          </Popup>}
-
-          {scheduleVacancyConfirmation && <Popup visible={true} onHiding={() => setScheduleVacancyConfirmation(null)}
-            title={`Skapa resursbehov för ${scheduleVacancyConfirmation.length} pass`}
-            width={520} height="auto" showCloseButton={true} dragEnabled={false}
-            wrapperAttr={{ 'data-feedback-dialog-type': 'schedule-create-vacancies' }}>
-            <div className="schema-dialog-content schema-need-comment-dialog">
-              <p>Pass på samma enhet och med samma roll samlas i en resursbehovsserie. Kontrollera urvalet innan du fortsätter.</p>
-              <ul>{scheduleVacancyConfirmation.slice(0, 5).map(key => {
-                const divider = key.lastIndexOf('|');
-                const personId = key.slice(0, divider);
-                const dateStr = key.slice(divider + 1);
-                const employee = employees.find(item => item.id === personId);
-                const shift = getScheduleShift(personId, parseDate(dateStr), selectedPass);
-                return <li key={key}>{employee?.name ?? 'Medarbetare'} · {dateStr}{shift ? ` · ${shift.start}–${shift.end}` : ''}</li>;
-              })}</ul>
-              {scheduleVacancyConfirmation.length > 5 && <small>och {scheduleVacancyConfirmation.length - 5} till</small>}
-              <div className="schema-dialog-actions">
-                <button type="button" className="btn-primary" onClick={createSelectedScheduleVacancies}>Skapa resursbehov</button>
-                <button type="button" className="btn-secondary" onClick={() => setScheduleVacancyConfirmation(null)}>Avbryt</button>
               </div>
             </div>
           </Popup>}
