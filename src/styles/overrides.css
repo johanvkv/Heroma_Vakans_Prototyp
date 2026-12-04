@@ -13603,6 +13603,21 @@ input.schema-sub-checkbox:checked::after {
 .schema-page-hospital .schema-day-cell-band-unavailable {
   background: repeating-linear-gradient(135deg, #fff0f2 0, #fff0f2 5px, #edb7bf 5px, #edb7bf 7px);
 }
+.schema-page-hospital td:is(.schema-grid-cell-selected, .schema-schedule-object-selected, .schema-schedule-object-related, .schema-person-schedule-date-selected)::after,
+.schema-person-schedule-table td:is(.schema-grid-cell-selected, .schema-person-schedule-date-selected)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.schema-page-hospital td.schema-schedule-object-related::after { border: 1px solid #b9a9e4; }
+.schema-page-hospital td.schema-schedule-object-selected::after { border: 2px solid #6847bd; }
+.schema-page-hospital td.schema-person-schedule-date-selected::after { border: 2px solid #684ab3; }
+.schema-page-hospital td.schema-grid-cell-selected::after { border: 3px solid #7847ad; }
+.schema-person-schedule-table td.schema-person-schedule-date-selected::after { border: 2px solid #684ab3; }
+.schema-person-schedule-table td.schema-grid-cell-selected::after { border: 3px solid #7847ad; }
 .schema-page-hospital .schema-activity-extra-availability-caption {
   color: #26765b;
   font-size: 8px;
