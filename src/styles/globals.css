@@ -50,8 +50,10 @@ body {
 .schema-absence-dialog-context { display: flex; flex-direction: column; gap: 4px; background: #f7f5ff; border-left: 3px solid #5236ab; padding: 12px; margin: 0 0 20px; }
 .schema-absence-dialog-context span { color: #6c6675; font-size: 13px; }
 .schema-absence-date-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.schema-absence-date-grid + .schema-absence-date-grid { margin-top: 16px; }
 .schema-absence-date-grid label, .schema-absence-reasons legend { font-size: 13px; font-weight: 700; }
-.schema-absence-date-grid input { display: block; width: 100%; margin-top: 6px; border: 1px solid #d8d2e7; border-radius: 4px; padding: 9px; color: #444; background: #fff; }
+.schema-absence-date-grid input { display: block; box-sizing: border-box; width: 100%; margin-top: 6px; border: 1px solid #d8d2e7; border-radius: 4px; padding: 9px; color: #444; background: #fff; }
+.schema-absence-time-hint { display: block; margin-top: 6px; color: #6c6675; font-size: 11px; }
 .schema-absence-reasons { border: 0; padding: 0; margin: 24px 0; display: grid; gap: 10px; }
 .schema-absence-reasons legend { padding: 0; margin-bottom: 2px; }
 .schema-absence-reasons label { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 400; }

@@ -13588,11 +13588,39 @@ input.schema-sub-checkbox:checked::after {
 .schema-sub-panel-preschool .schema-activity-availability-window[draggable="true"]:active { cursor: grabbing; }
 
 /* Frånvaro hör till passet; aktivitetsfärgerna beskriver fortfarande arbetets innehåll. */
+.schema-page-hospital td.schema-sub-avail-cell { position: relative; }
+.schema-page-hospital .schema-day-cell-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+.schema-page-hospital .schema-day-cell-band-absence { background: #f3c5ce; }
+.schema-page-hospital .schema-day-cell-band-available {
+  background: repeating-linear-gradient(135deg, #e5f4e9 0, #e5f4e9 5px, #b5dcc1 5px, #b5dcc1 7px);
+}
+.schema-page-hospital .schema-day-cell-band-unavailable {
+  background: repeating-linear-gradient(135deg, #fff0f2 0, #fff0f2 5px, #edb7bf 5px, #edb7bf 7px);
+}
+.schema-page-hospital td.schema-activity-timeline-cell > .schema-activity-timeline,
+.schema-page-hospital td.schema-sub-avail-cell > .schema-sub-availability-hitarea { position: relative; z-index: 1; }
+.schema-page-hospital .schema-pass-detail-chart > .schema-pass-detail-time-axis,
+.schema-page-hospital .schema-pass-detail-chart > .schema-activity-timeline { position: relative; z-index: 1; }
+.schema-page-hospital .schema-activity-absence-range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 0;
+  background: #f3c5ce;
+  pointer-events: none;
+}
+.schema-page-hospital .schema-activity-lanes { z-index: 1; }
 .schema-page-hospital .schema-activity-timeline.schema-activity-timeline-absence,
 .schema-page-hospital .schema-pass-detail-chart:has(.schema-activity-timeline-absence) {
   background-color: #f9dfe4;
 }
-.schema-page-hospital td.schema-absence-cell:not(.schema-grid-cell-selected):not(.schema-schedule-object-selected):not(.schema-schedule-object-related) {
+.schema-page-hospital td.schema-absence-cell:not(.schema-partial-absence-cell):not(.schema-grid-cell-selected):not(.schema-schedule-object-selected):not(.schema-schedule-object-related) {
   background-color: #f9dfe4 !important;
 }
 .schema-page-hospital .schema-activity-legend-swatch.schema-activity-absence-swatch-care {
