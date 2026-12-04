@@ -936,6 +936,20 @@ function careSeedHash(value: string): number {
   return hash >>> 0;
 }
 
+function getCareDemoBooking(subId: string, date: Date): SubBookedShift | null {
+  const person = CARE_PERSON_BY_ID.get(subId);
+  if (!person?.poolKind) return null;
+  const dateStr = toDateStr(date);
+  // Ett synligt bokat pass i den aktuella exempelveckan.
+  if (subId === 'care-1948' && dateStr === '2026-12-05') {
+    return { dateStr, start: '08:00', end: '17:00' };
+  }
+  const rate = person.poolKind === 'fixed' ? 40 : person.poolKind === 'hourly' ? 15 : 8;
+  if (careSeedHash(`${subId}|booking|${dateStr}`) % 1000 >= rate) return null;
+  const shiftType: ShiftType = (['day', 'day', 'evening', 'night'] as ShiftType[])[careSeedHash(`${subId}|booking-shift|${dateStr}`) % 4];
+  return { dateStr, start: SHIFT_DEFS[shiftType].start, end: SHIFT_DEFS[shiftType].end };
+}
+
 function careWorkplace(personId: string, unitId?: string): string {
   return CARE_UNIT_BY_ID.get(unitId ?? CARE_STAFF_POSITION.get(personId)?.unitId ?? '')?.name ?? 'Omsorgsenhet';
 }
@@ -1394,7 +1408,7 @@ function genSubAvailability(subId: string, date: Date): SubAvailability|null {
       // Bara en liten del av ordinarie personal har anmält intresse för extrapass.
       if (!person.available || availabilityDraw >= 160) return null;
     } else {
-      const poolRate = person.poolKind === 'fixed' ? 420 : person.poolKind === 'hourly' ? 140 : 70;
+      const poolRate = person.poolKind === 'fixed' ? 160 : person.poolKind === 'hourly' ? 70 : 40;
       if (availabilityDraw >= poolRate) return null;
     }
     const window = careSeedHash(`${carePersonId}|window|${dateStr}`) % 10;
@@ -1426,6 +1440,7 @@ function getSubAvailability(
 ): SubAvailability | null {
   const key = substituteAvailabilityKey(subId, toDateStr(date));
   if (absences[key]) return null;
+  if (getCareDemoBooking(subId, date)) return null;
   if (Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key];
   return genSubAvailability(subId, date);
 }
@@ -1446,6 +1461,15 @@ function getCandidateBlockedIntervals(subId: string, date: Date, bookings: SubBo
     })
     .map(interval => ({ ...interval, endMinute: Math.min(interval.endMinute, 1440) }))
     .filter(interval => interval.endMinute > interval.startMinute);
+
+  const dateStr = toDateStr(date);
+  if (CARE_PERSON_BY_ID.get(subId)?.poolKind && !bookings.some(booking => booking.dateStr === dateStr) && !getCareDemoBooking(subId, date)) {
+    if (careSeedHash(`${subId}|unavailable|${dateStr}`) % 1000 < 38) {
+      const windows = [[7, 11], [10, 14], [14, 18], [18, 22]];
+      const [startHour, endHour] = windows[careSeedHash(`${subId}|unavailable-window|${dateStr}`) % windows.length];
+      intervals.push({ startMinute: startHour * 60, endMinute: endHour * 60, reason: 'Ej tillgänglig tid' });
+    }
+  }
 
   bookings.forEach(booking => {
     const bookingDate = parseDate(booking.dateStr);
@@ -1481,7 +1505,8 @@ function preserveStringArrayWhenUnchanged(current: string[], next: string[]): st
   return current.length === next.length && current.every((value, index) => value === next[index]) ? current : next;
 }
 function isSubstituteBooked(subId: string, dateStr: string): boolean {
-  return (SUB_BOOKED_SHIFTS[subId] ?? []).some(booking => booking.dateStr === dateStr);
+  return (SUB_BOOKED_SHIFTS[subId] ?? []).some(booking => booking.dateStr === dateStr)
+    || Boolean(getCareDemoBooking(subId, parseDate(dateStr)));
 }
 function subAvailPct(avail: SubAvailability, shift: Shift): number {
   const [sH,sM]=shift.start.split(':').map(Number);
@@ -1515,6 +1540,10 @@ function getAvailableSubs(
   const requiredMinutes=Math.max(0, shiftEnd-shiftStart-flexibilityHours*60);
   return candidates.filter(sub => {
     if (isSubstituteBooked(sub.id, toDateStr(date))) return false;
+    if (CARE_PERSON_BY_ID.get(sub.id)?.poolKind) {
+      const previousBooking = getCareDemoBooking(sub.id, addDays(date, -1));
+      if (candidateHasRestConflict(sub.id, date, shift, previousBooking ? [previousBooking] : [])) return false;
+    }
     const a=getSubAvailability(sub.id, date, overrides, absences);
     if (!a) return false;
     const availableStart=a.startH*60+a.startM;
@@ -1549,7 +1578,7 @@ function suitabilityScore(
     : candidate && isPermanentCandidate(candidate)
       ? (ATL_MAX_HOURS - candidateAtlHours(candidate.id, details)) / ATL_MAX_HOURS
       : 0;
-  const booked  = (SUB_BOOKED_SHIFTS[subId] ?? []).some(b => b.dateStr === toDateStr(date));
+  const booked  = isSubstituteBooked(subId, toDateStr(date));
   return pct + workloadCapacity * 10 - (booked ? 200 : 0);
 }
 
@@ -1864,6 +1893,7 @@ interface SubstitutePanelProps {
   unreadMessageEntities: Set<string>;
   singleAssignment?: boolean;
   preschoolMode?: boolean;
+  careMode?: boolean;
   targetUnitId?: string;
   targetCompetencies?: string[];
   bookingsByCandidate?: Record<string, SubBookedShift[]>;
@@ -1896,7 +1926,7 @@ interface SubstitutePanelProps {
 }
 
 function SubstitutePanel({
-  isOpen, browseAll, state, candidates, unreadMessageEntities, singleAssignment = false, preschoolMode = false, targetUnitId, targetCompetencies = [], bookingsByCandidate = SUB_BOOKED_SHIFTS, columns, viewType, viewColumnWidth: viewColumnWidthOverride,
+  isOpen, browseAll, state, candidates, unreadMessageEntities, singleAssignment = false, preschoolMode = false, careMode = false, targetUnitId, targetCompetencies = [], bookingsByCandidate = SUB_BOOKED_SHIFTS, columns, viewType, viewColumnWidth: viewColumnWidthOverride,
   highlightedCandidateId = null, highlightedCandidateBooking = null, relatedCandidateIds = [], relatedCandidateBookingKeys = [], onSelectCandidate, onSelectCandidateBooking,
   onClose, onSendRequest, onDirectAssign, onOpenDetails, onSetAvailability, onRestoreAvailability, onReportSick, onClearSickness,
   availabilityOverrides, absences,
@@ -2135,7 +2165,7 @@ function SubstitutePanel({
     return list;
   }, [absences, availabilityOverrides, bookingsByCandidate, browseAll, candidates, candidateMatches, matchMode, filterText, filterRoles, filterCategories, filterCompetencies, browseShift, columns, singleAssignment, state, timeFlexibility, preschoolMode, continuityFilter, clearanceFilter, onboardedFilter, costFocusFilter]);
 
-  const panelClass = `schema-sub-panel${isOpen ? ' schema-sub-panel-open' : ''}${singleAssignment ? ' schema-sub-panel-single-assignment' : ''}${preschoolMode ? ' schema-sub-panel-preschool' : ''}`;
+  const panelClass = `schema-sub-panel${isOpen ? ' schema-sub-panel-open' : ''}${singleAssignment ? ' schema-sub-panel-single-assignment' : ''}${preschoolMode ? ' schema-sub-panel-preschool' : ''}${careMode ? ' schema-sub-panel-care' : ''}`;
   const fillLabel = preschoolMode ? 'Kandidater' : 'Vikarier';
   const viewColumnWidth = viewColumnWidthOverride ?? VIEW_COLUMN_WIDTH[viewType];
   const tableMinWidth = EMPLOYEE_COLUMN_WIDTH + viewColumnWidth * columns.length;
@@ -2384,9 +2414,11 @@ function SubstitutePanel({
         </div>
         <span className="schema-sub-send-hint">{preschoolMode ? 'Markera en eller flera kandidater i listan' : singleAssignment ? state ? 'Välj en vikarie för det markerade passet eller aktiviteten' : 'Dra en vikarie till ett pass i schemat' : 'Markera vikarier i listan nedan'}</span>
         {preschoolMode && <div className="schema-sub-availability-legend" aria-label="Förklaring av tidsmarkeringar">
+          {careMode && <span><i className="schema-sub-availability-legend-unspecified" aria-hidden="true" /> Ingen tid angiven</span>}
           <span><i className="schema-sub-availability-legend-available" aria-hidden="true" /> Tillgänglig</span>
           <span><i className="schema-sub-availability-legend-unavailable" aria-hidden="true" /> Ej tillgänglig</span>
           <span><i className="schema-sub-availability-legend-rest" aria-hidden="true" /> Dygnsvila</span>
+          {careMode && <span><i className="schema-sub-availability-legend-booked" aria-hidden="true" /> Bokad</span>}
         </div>}
         </>}
       </div>
@@ -2575,7 +2607,9 @@ function SubstitutePanel({
                           : null;
                         const carryInAvailability = carriesAvailabilityToNextDay(previousAvailability) ? previousAvailability : null;
                         const blockedIntervals = preschoolMode ? getCandidateBlockedIntervals(sub.id, col.date, bookedShifts) : [];
-                        if (preschoolMode && Object.prototype.hasOwnProperty.call(availabilityOverrides, availabilityKey) && availabilityOverrides[availabilityKey] === null && !hasBooking && !absenceReason) {
+                        const explicitlyUnavailable = Object.prototype.hasOwnProperty.call(availabilityOverrides, availabilityKey)
+                          && availabilityOverrides[availabilityKey] === null;
+                        if (preschoolMode && !careMode && explicitlyUnavailable && !hasBooking && !absenceReason) {
                           blockedIntervals.push({ startMinute: 0, endMinute: 1440, reason: 'Ej tillgänglig tid' });
                         }
                         const formatBlockedMinute = (value: number) => {
@@ -2675,7 +2709,7 @@ function SubstitutePanel({
                               style={hospitalRangeStyle(start, end, continuesFromPrevious, continuesIntoNext)}
                               aria-label={`Bokning ${booking.start}–${booking.end}${continuesFromPrevious ? ', fortsättning från föregående dag' : ''}`}
                               title={`Bokning · ${booking.start}–${booking.end}`}
-                            />;
+                            >{careMode && end - start >= 180 && <span>Bokad</span>}</div>;
                           }
                           const visibleActivities = activities.flatMap((activity, index) => {
                             const activityStart = timeMinutes(activity.start);
@@ -2721,16 +2755,17 @@ function SubstitutePanel({
                             'schema-sub-availability-context',
                           ].filter(Boolean).join(' ')}>
                             {preschoolMode && viewType !== 'year-columns' && !hasBooking && !absenceReason && <>
-                              <DayCellBand start="00:00" end="24:00" tone="unavailable" />
+                              {(!careMode || explicitlyUnavailable) && <DayCellBand start="00:00" end="24:00" tone="unavailable" />}
                               {avail && <DayCellBand {...availabilityInterval(avail)} tone="available" portion="start" />}
                               {carryInAvailability && <DayCellBand {...availabilityInterval(carryInAvailability)} tone="available" portion="carry" />}
-                              {blockedIntervals.map((interval, index) => <DayCellBand key={`blocked-${index}`}
+                              {blockedIntervals.filter(interval => !careMode || (!explicitlyUnavailable && interval.reason === 'Ej tillgänglig tid')).map((interval, index) => <DayCellBand key={`blocked-${index}`}
                                 start={formatBlockedMinute(interval.startMinute)} end={formatBlockedMinute(interval.endMinute)} tone="unavailable" />)}
                             </>}
                             <div
                               className="schema-sub-availability-hitarea"
                               data-substitute-id={sub.id}
                               data-date-str={ds}
+                              title={careMode && !hasBooking && !absenceReason && !avail && !carryInAvailability && !explicitlyUnavailable && blockedIntervals.length === 0 ? 'Ingen tillgänglighet angiven' : undefined}
                               onClick={event => {
                                 event.stopPropagation();
                                 bookingForCell ? onSelectCandidateBooking?.(sub.id, bookingForCell) : onSelectCandidate?.(sub.id);
@@ -2746,14 +2781,14 @@ function SubstitutePanel({
                                     {!absenceReason && bookedCarry && hospitalBookingBars(bookedCarry, 'carry')}
                                     {!hasBooking && !absenceReason && avail && hospitalAvailabilityBars(avail)}
                                     {!hasBooking && !absenceReason && carryInAvailability && hospitalAvailabilityBars(carryInAvailability, 'carry')}
-                                    {!hasBooking && !absenceReason && !avail && !carryInAvailability && <span
+                                    {!hasBooking && !absenceReason && !avail && !carryInAvailability && !careMode && <span
                                       className="schema-activity-availability-window schema-sub-candidate-unavailable-window"
                                       style={{ left: '0%', width: '100%' }}
                                       title="Ej tillgänglig hela dagen"
                                       aria-label="Ej tillgänglig hela dagen"
                                     />}
-                                    {blockedIntervals.length > 0 && <div className="schema-sub-candidate-blocked-layer" aria-label={blockedTimeLabel}>
-                                      {blockedIntervals.map((interval, intervalIndex) => <span
+                                    {blockedIntervals.some(interval => !careMode || interval.reason.startsWith('Dygnsvila')) && <div className="schema-sub-candidate-blocked-layer" aria-label={blockedTimeLabel}>
+                                      {blockedIntervals.filter(interval => !careMode || interval.reason.startsWith('Dygnsvila')).map((interval, intervalIndex) => <span
                                         key={`${interval.reason}-${intervalIndex}`}
                                         className={`schema-sub-bar24-blocked${interval.reason.startsWith('Dygnsvila') ? ' schema-sub-bar24-blocked-rest' : interval.reason === 'Ej tillgänglig tid' ? ' schema-sub-bar24-blocked-unavailable' : ''}`}
                                         style={{ left: `${interval.startMinute / 1440 * 100}%`, width: `${Math.max((interval.endMinute - interval.startMinute) / 1440 * 100, 0.7)}%` }}
@@ -2810,7 +2845,8 @@ function SubstitutePanel({
                               )
                             ) : (
                               <>
-                                {bar24(0, 0, 24, 0, 'schema-sub-bar24-unavailable', blockedIntervals, 'whole')}
+                                {(!careMode || explicitlyUnavailable) && bar24(0, 0, 24, 0, 'schema-sub-bar24-unavailable', blockedIntervals, 'whole')}
+                                {careMode && !explicitlyUnavailable && blockedIntervals.length > 0 && bar24(0, 0, 24, 0, 'schema-sub-bar24-empty', blockedIntervals, 'whole')}
                               </>
                             )}
                             </div>
@@ -5825,6 +5861,15 @@ export const Schema = ({
         });
       });
       linkUnmappedBookings();
+      if (careOrganisation && columns.length > 0) {
+        const visibleDates = [addDays(columns[0].date, -1), ...columns.map(column => column.date)];
+        CARE_SUBSTITUTE_CANDIDATES.forEach(candidate => visibleDates.forEach(date => {
+          const booking = getCareDemoBooking(candidate.id, date);
+          if (booking && !(bookings[candidate.id] ?? []).some(existing => existing.dateStr === booking.dateStr)) {
+            addBooking(candidate.id, booking);
+          }
+        }));
+      }
       return bookings;
     }
     if (!isActivityTimelineScenario) {
@@ -5882,7 +5927,7 @@ export const Schema = ({
     });
     linkUnmappedBookings();
     return bookings;
-  }, [activityFills, alwaysShowResourceNeeds, columns, employees, fills, getCellActivities, getScheduleShift, isActivityTimelineScenario, remainingPasses, resourceNeeds, resourceOrders]);
+  }, [activityFills, alwaysShowResourceNeeds, careOrganisation, columns, employees, fills, getCellActivities, getScheduleShift, isActivityTimelineScenario, remainingPasses, resourceNeeds, resourceOrders]);
 
   const findSeriesCandidates = useCallback((targets: PassSeriesTarget[]): SubstituteCandidate[] => {
     if (targets.length === 0 || targets.some(target => target.unitId !== targets[0].unitId || target.role !== targets[0].role)) return [];
@@ -5946,7 +5991,8 @@ export const Schema = ({
       ? candidateId === highlightedCandidateId
       : highlightedPersonId
         ? booking.personId === highlightedPersonId
-        : highlightedScheduleObject?.personId === booking.personId && highlightedScheduleObject.dateStr === booking.dateStr)
+        : Boolean(highlightedScheduleObject && booking.personId === highlightedScheduleObject.personId
+          && booking.dateStr === highlightedScheduleObject.dateStr))
     .map(booking => `${candidateId}|${booking.dateStr}`));
   const relatedCandidateIds = [...new Set(relatedCandidateBookingKeys.map(key => key.split('|')[0]))];
 
@@ -9979,6 +10025,7 @@ export const Schema = ({
           unreadMessageEntities={unreadMessageEntities}
           singleAssignment={isActivityTimelineScenario && !alwaysShowResourceNeeds}
           preschoolMode={alwaysShowResourceNeeds}
+          careMode={careOrganisation}
           targetUnitId={candidatePanelTargetUnitId}
           targetCompetencies={candidateTargetCompetencies}
           bookingsByCandidate={candidateBookings}

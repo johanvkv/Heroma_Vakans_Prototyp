@@ -12914,9 +12914,11 @@ input.schema-sub-checkbox:checked::after {
 }
 .schema-page-hospital .schema-sub-availability-legend > span { display: inline-flex; align-items: center; gap: 4px; }
 .schema-page-hospital .schema-sub-availability-legend i { display: inline-block; width: 17px; height: 10px; border: 0; border-radius: 2px; }
+.schema-page-hospital .schema-sub-availability-legend-unspecified { box-sizing: border-box; border: 1px solid #d5d9df; background: #fff; }
 .schema-page-hospital .schema-sub-availability-legend-available { background: repeating-linear-gradient(135deg, #d5f1e2 0, #d5f1e2 5px, #3e9b69 5px, #3e9b69 7px); }
 .schema-page-hospital .schema-sub-availability-legend-unavailable { background: repeating-linear-gradient(135deg, #ffdee2 0, #ffdee2 5px, #d96873 5px, #d96873 7px); }
 .schema-page-hospital .schema-sub-availability-legend-rest { background: repeating-linear-gradient(135deg, #fff4be 0, #fff4be 5px, #d9ad32 5px, #d9ad32 7px); }
+.schema-page-hospital .schema-sub-availability-legend-booked { background: #6540b2; }
 
 .schema-page-hospital .schema-resource-needs-list.schema-schedule-area { grid-template-columns: minmax(0, 1fr) minmax(420px, 470px); }
 .schema-page-hospital .schema-resource-need-type-cell,
@@ -13632,6 +13634,13 @@ input.schema-sub-checkbox:checked::after {
   border-color: #d96873;
   background: #f8e1e4;
 }
+.schema-page-hospital .schema-sub-panel-care td.schema-sub-booked-cell:not(.schema-sub-booking-selected):not(.schema-sub-booking-related) {
+  background: transparent !important;
+}
+.schema-page-hospital .schema-sub-panel-care .schema-sub-candidate-timeline .schema-activity-availability-window {
+  background: transparent;
+}
+.schema-page-hospital .schema-sub-panel-care .schema-sub-candidate-booking-bar { background: #6540b2; }
 .schema-page-hospital td.schema-activity-timeline-cell > .schema-activity-timeline,
 .schema-page-hospital td.schema-sub-avail-cell > .schema-sub-availability-hitarea { position: relative; z-index: 1; }
 .schema-page-hospital .schema-pass-detail-chart > .schema-pass-detail-time-axis,
