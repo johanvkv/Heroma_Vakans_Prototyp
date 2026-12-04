@@ -1701,7 +1701,7 @@ function DayCellBand({ start, end, tone, portion = 'whole' }: {
   />)}</>;
 }
 
-function ActivityTimelineCell({ shift, activities, activityFills, availability, carryInAvailability, bookedAssignment, absenceLabel, absenceInterval, vacancyLabel, statusLabel, assignedSubstituteName, resourceNeedCreatedBy, resourceNeedSource, resourceNeedDisplayStatus, resourceNeedHandler, isOrdered = false, resourceStatus = false, isPast, hospitalMode = false, careMode = false, carryInShift, carryInActivities = [], carryInAbsenceLabel, carryInAbsenceInterval, carryInVacancyLabel, carryInIsOrdered = false, carryInAssignedSubstituteName, carryInIsPast = false, selectedActivityId, onCarryInDoubleClick, onPassDragStart, onPassDragOver, onPassDrop }: {
+function ActivityTimelineCell({ shift, activities, activityFills, availability, carryInAvailability, bookedAssignment, absenceLabel, absenceInterval, vacancyLabel, statusLabel, assignedSubstituteName, resourceNeedCreatedBy, resourceNeedSource, resourceNeedDisplayStatus, resourceNeedHandler, isOrdered = false, resourceStatus = false, isPast, hospitalMode = false, careMode = false, carryInShift, carryInActivities = [], carryInAbsenceLabel, carryInVacancyLabel, carryInIsOrdered = false, carryInAssignedSubstituteName, carryInIsPast = false, selectedActivityId, onCarryInDoubleClick, onPassDragStart, onPassDragOver, onPassDrop }: {
   shift: Shift | null;
   activities: ScheduleActivity[];
   activityFills: Record<string, ActivityFill>;
@@ -1725,7 +1725,6 @@ function ActivityTimelineCell({ shift, activities, activityFills, availability, 
   carryInShift?: Shift | null;
   carryInActivities?: ScheduleActivity[];
   carryInAbsenceLabel?: string;
-  carryInAbsenceInterval?: AbsenceInterval;
   carryInVacancyLabel?: string;
   carryInIsOrdered?: boolean;
   carryInAssignedSubstituteName?: string;
@@ -1819,13 +1818,6 @@ function ActivityTimelineCell({ shift, activities, activityFills, availability, 
       onDragOver={shift ? onPassDragOver : undefined}
       onDrop={shift ? event => onPassDrop(event, shift) : undefined}
     >
-      {partialAbsence && absenceInterval && rangeSegments(absenceInterval.start, absenceInterval.end, 'start').map((segment, index) =>
-        <span key={`absence-${index}`} className="schema-activity-absence-range" style={segmentStyle(segment.start, segment.end)}
-          role="img" aria-label={`Frånvaro ${absenceInterval.start}–${absenceInterval.end}`} />)}
-      {careMode && carryInAbsenceInterval && timeToMinutes(carryInAbsenceInterval.end) <= timeToMinutes(carryInAbsenceInterval.start)
-        && rangeSegments(carryInAbsenceInterval.start, carryInAbsenceInterval.end, 'carry').map((segment, index) =>
-          <span key={`carry-absence-${index}`} className="schema-activity-absence-range schema-activity-absence-carry" style={segmentStyle(segment.start, segment.end)}
-            role="img" aria-label={`Fortsatt frånvaro till ${carryInAbsenceInterval.end}`} />)}
       <div className="schema-activity-lanes">
       {shift && rangeSegments(shift.start, shift.end, 'start').map((segment, index) => <div
         key={`pass-segment-${index}`}
@@ -8925,7 +8917,6 @@ export const Schema = ({
                   carryInShift={nightCarryColor ? previousShift : null}
                   carryInActivities={nightCarryColor ? getCellActivities(personDetailEmployee.id, previousDate).filter(activity => timeToMinutes(activity.end) <= timeToMinutes(activity.start)) : []}
                   carryInAbsenceLabel={nightCarryColor === 'absence' ? getAbsenceCaption(personDetailEmployee.id, previousDateStr) : undefined}
-                  carryInAbsenceInterval={nightCarryColor === 'absence' ? getAbsenceInterval(personDetailEmployee.id, previousDateStr) : undefined}
                   carryInVacancyLabel={nightCarryColor === 'vacant' ? 'Resursbehov' : undefined}
                   carryInIsOrdered={Boolean(order && order.status !== 'Tillsatt')} carryInIsPast={previousDateStr < TODAY_STR}
                   onCarryInDoubleClick={nightCarryColor && previousShift ? () => {
@@ -9530,7 +9521,6 @@ export const Schema = ({
                                   carryInShift={nightCarryColor ? previousShift : null}
                                   carryInActivities={carryInActivities}
                                   carryInAbsenceLabel={carryInAbsenceLabel}
-                                  carryInAbsenceInterval={nightCarryColor === 'absence' ? getAbsenceInterval(emp.id, previousDateStr) : undefined}
                                   carryInVacancyLabel={carryInVacancyLabel}
                                   carryInIsOrdered={carryInIsOrdered}
                                   carryInAssignedSubstituteName={carryInAssignedSubstituteName}
