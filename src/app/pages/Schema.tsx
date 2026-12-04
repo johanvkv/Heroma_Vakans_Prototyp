@@ -3090,43 +3090,33 @@ function CareStaffingDetails({ initial, units, defaultUnitId, canEdit = false, o
   const unit = units.find(item => item.id === unitId);
   const unitName = CARE_UNIT_BY_ID.get(unitId)?.name ?? unit?.name ?? 'Okänd enhet';
   const roles = Object.entries(unit?.roles ?? {}).filter(([, count]) => count > 0).map(([name]) => name);
-  const reset = () => {
-    if (!initial) return;
-    setUnitId(initial.unitId);
-    setRole(initial.role);
-    setDateStr(initial.dateStr);
-    setStart(initial.shift.start);
-    setEnd(initial.shift.end);
-    setActivities(initial.activities.map(({ kind, start: activityStart, end: activityEnd }, index) => ({ id: index + 1, kind, start: activityStart, end: activityEnd })));
-    nextActivityId.current = initial.activities.length + 1;
-    setError('');
-  };
   const changed = !initial || unitId !== initial.unitId || role !== initial.role || dateStr !== initial.dateStr
     || start !== initial.shift.start || end !== initial.shift.end
     || JSON.stringify(activities.map(({ kind, start: activityStart, end: activityEnd }) => ({ kind, start: activityStart, end: activityEnd })))
       !== JSON.stringify(initial.activities.map(({ kind, start: activityStart, end: activityEnd }) => ({ kind, start: activityStart, end: activityEnd })));
-  useEffect(() => { onDirtyChange?.(!creating && editing && changed); }, [changed, creating, editing, onDirtyChange]);
+  const validBasics = Boolean(unit && role && dateStr && (dateStr >= TODAY_STR || dateStr === initial?.dateStr) && start && end && start !== end);
+  const validActivities = activities.every(activity => activity.start && activity.end && activity.start !== activity.end);
+  const validDraft = validBasics && validActivities && (!creating || activities.length > 0);
+  const value: NewCareVacancyInput = {
+    unitId, role, dateStr,
+    shift: { type: timeMinutes(start) >= 20 * 60 ? 'night' : timeMinutes(start) >= 14 * 60 ? 'evening' : 'day', start, end },
+    activities: activities.map(({ kind, start: activityStart, end: activityEnd }) => ({ kind, label: CARE_ACTIVITY_TYPES[kind].label, start: activityStart, end: activityEnd })),
+  };
+  const valueKey = JSON.stringify(value);
+  const lastAutoSaved = useRef('');
+  useEffect(() => { onDirtyChange?.(!creating && editing && changed && !validDraft); }, [changed, creating, editing, validDraft, onDirtyChange]);
+  useEffect(() => {
+    if (creating || !editing || !changed || !validDraft || !onSave || lastAutoSaved.current === valueKey) return;
+    lastAutoSaved.current = valueKey;
+    onSave(value);
+  }, [creating, editing, changed, validDraft, valueKey, onSave]);
   const save = (afterCreateAction?: ResourceNeedActionId) => {
-    if (!unit || !role || !dateStr || (dateStr < TODAY_STR && dateStr !== initial?.dateStr) || !start || !end || start === end) {
+    if (!validBasics) {
       setError('Välj enhet, roll, ett giltigt datum och giltiga passtider.'); return;
     }
     if (creating && activities.length === 0) { setError('Lägg till minst en aktivitet.'); return; }
-    const shiftStart = timeMinutes(start);
-    const shiftEnd = timeMinutes(end) + (timeMinutes(end) <= shiftStart ? 1440 : 0);
-    const invalidActivity = activities.some(activity => {
-      if (!activity.start || !activity.end || activity.start === activity.end) return true;
-      const rawStart = timeMinutes(activity.start);
-      const activityStart = rawStart < shiftStart ? rawStart + 1440 : rawStart;
-      let activityEnd = timeMinutes(activity.end);
-      if (activityEnd <= rawStart) activityEnd += 1440;
-      if (activityEnd <= activityStart) activityEnd += 1440;
-      return activityStart < shiftStart || activityEnd > shiftEnd;
-    });
-    if (invalidActivity) { setError('Varje aktivitet behöver tider inom passet.'); return; }
-    onSave?.({ unitId, role, dateStr,
-      shift: { type: timeMinutes(start) >= 20 * 60 ? 'night' : timeMinutes(start) >= 14 * 60 ? 'evening' : 'day', start, end },
-      activities: activities.map(({ kind, start: activityStart, end: activityEnd }) => ({ kind, label: CARE_ACTIVITY_TYPES[kind].label, start: activityStart, end: activityEnd })),
-    }, afterCreateAction);
+    if (!validActivities) { setError('Varje aktivitet behöver giltiga tider.'); return; }
+    onSave?.(value, afterCreateAction);
     setError('');
   };
   const updateActivity = (id: number, patch: Partial<typeof activities[number]>) => {
@@ -3185,8 +3175,8 @@ function CareStaffingDetails({ initial, units, defaultUnitId, canEdit = false, o
         </div>
       </DetailSection>
       {error && <p className="schema-create-vacancy-error" role="alert">{error}</p>}
-      {!creating && changed && <p className="care-staffing-unsaved" role="status">Spara ändringarna innan du väljer en åtgärd nedan.</p>}
-      {!footerActions && (creating || changed) && <div className="schema-dialog-actions"><button type="submit" className="btn-primary" disabled={!changed}>{creating ? 'Skapa resursbehov' : 'Spara ändringar'}</button><button type="button" className="btn-secondary" onClick={creating ? onCancel : reset}>{creating ? 'Avbryt' : 'Återställ'}</button></div>}
+      {!creating && changed && !validDraft && <p className="care-staffing-unsaved" role="status">Ange giltiga tider för att spara ändringen automatiskt.</p>}
+      {!footerActions && creating && <div className="schema-dialog-actions"><button type="submit" className="btn-primary">Skapa resursbehov</button><button type="button" className="btn-secondary" onClick={onCancel}>Avbryt</button></div>}
     </form> : <>
       <DetailSection title="Bemanningsuppgifter" icon="fa-calendar-day"><dl className="schema-detail-facts">
         <DetailFact label="Enhet">{unitName}</DetailFact>
@@ -3971,7 +3961,7 @@ function OrderDetailCard({ order, candidates = SUBSTITUTE_CANDIDATES, onSaveTime
 
   return (
     <div className="order-detail-card">
-      {careMode && <CareStaffingDetails key={JSON.stringify([order.id, linkedNeed?.dateStr ?? order.dateStr, linkedNeed?.role ?? order.role, linkedNeed?.shift ?? order.shift, linkedNeed?.activities ?? order.activities])}
+      {careMode && <CareStaffingDetails key={linkedNeed?.id ?? order.id}
         initial={careStaffingInput(linkedNeed ?? order, fallbackActivities)} units={units} defaultUnitId={careItemUnitId(linkedNeed ?? order) ?? ''}
         canEdit={canEdit} onSave={onSaveDetails} onDirtyChange={onDirtyChange} assignmentNeedsReview={order.assignmentNeedsReview || linkedNeed?.assignmentNeedsReview}
         absenceInfo={linkedNeed && (linkedNeed.source === 'frånvaro' || linkedNeed.reason) ? { personId: linkedNeed.personId, personName: linkedNeed.personName, reason: linkedNeed.reason } : undefined}
@@ -4338,7 +4328,7 @@ function ResourceNeedDetailCard({ need, order, onOpenSubstitute, careMode = fals
 }) {
   return (
     <div className="order-detail-card">
-      {careMode && <CareStaffingDetails key={JSON.stringify([need.id, need.dateStr, need.role, need.shift, need.activities])}
+      {careMode && <CareStaffingDetails key={need.id}
         initial={careStaffingInput(need, fallbackActivities)} units={units} defaultUnitId={careItemUnitId(need) ?? ''}
         canEdit={canEdit} onSave={onSaveDetails} onDirtyChange={onDirtyChange} assignmentNeedsReview={need.assignmentNeedsReview || order?.assignmentNeedsReview}
         absenceInfo={need.source === 'frånvaro' || need.reason ? { personId: need.personId, personName: need.personName, reason: need.reason } : undefined}
@@ -4383,7 +4373,7 @@ function CareStaffingCaseCard({ need, order, candidates, units, canEdit, onSaveD
   const item = need ?? order;
   if (!item) return null;
   return <div className="order-detail-card">
-    <CareStaffingDetails key={JSON.stringify([item.id, need?.dateStr ?? order?.dateStr, need?.role ?? order?.role, need?.shift ?? order?.shift, need?.activities ?? order?.activities])}
+    <CareStaffingDetails key={item.id}
       initial={careStaffingInput(item, fallbackActivities)} units={units} defaultUnitId={careItemUnitId(item) ?? ''}
       canEdit={canEdit} onSave={onSaveDetails} onDirtyChange={onDirtyChange}
       assignmentNeedsReview={Boolean(need?.assignmentNeedsReview || order?.assignmentNeedsReview)}
